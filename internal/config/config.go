@@ -1,6 +1,7 @@
 package config
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -45,7 +46,9 @@ func (c *Config) LoadFromFile(path string) error {
 	}
 
 	var fileCfg FileConfig
-	if err := json.Unmarshal(fileBytes, &fileCfg); err != nil {
+	dec := json.NewDecoder(bytes.NewReader(fileBytes))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&fileCfg); err != nil {
 		return fmt.Errorf("failed to parse config JSON: %w", err)
 	}
 

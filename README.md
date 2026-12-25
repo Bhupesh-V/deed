@@ -94,32 +94,25 @@ To customize how mock data is generated, create a `deed.json` file in your proje
 ```jsonc
 {
   "version": "1",
-  "database": {
-    "name": "postgres"
-  },
-  "rules": {
-    "ignore_tables": [
-      "schema_migrations"
-    ],
-    "tables": {
-      "users": {
-        // Row count here overrides the CLI flag for this table
-        "count": 200,
-        "columns": {
-          "username": {
-            "type": "regex",
-            // Define business logic requirements using RE2-compatible regex
-            "pattern": "^[a-zA-Z0-9_-]{3,30}$"
-          },
-          "password_hash": {
-            "type": "regex",
-            "pattern": "^\\$2[ayb]\\$[0-9]{2}\\$[A-Za-z0-9./]{53}$"
-          }
+  "ignore": [
+    "schema_migrations"
+  ],
+  "tables": {
+    "users": {
+      // Row count here overrides the CLI flag for this table
+      "count": 200,
+      "columns": {
+        "username": {
+          // Define business logic requirements using RE2-compatible regex
+          "pattern": "^[a-zA-Z0-9_-]{3,30}$"
+        },
+        "password_hash": {
+          "pattern": "^\\$2[ayb]\\$[0-9]{2}\\$[A-Za-z0-9./]{53}$"
         }
-      },
-      "countries": {
-        "count": 50
       }
+    },
+    "countries": {
+      "count": 50
     }
   }
 }
