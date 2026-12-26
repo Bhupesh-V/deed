@@ -1,0 +1,21 @@
+flowchart TB
+    L0["L (bits 32-63)"]
+    R0["R (bits 0-31)"]
+
+    L0 --> FR1["F(L, Key1)"]
+    FR1 --> X1(("XOR"))
+    R0 --> X1
+    X1 --> R1["R' = R XOR F(L, Key1)"]
+
+    R1 --> FR2["F(R', Key2)"]
+    FR2 --> X2(("XOR"))
+    L0 --> X2
+    X2 --> L1["L' = L XOR F(R', Key2)"]
+
+    L1 --> FR3["F(L', Key3)"]
+    FR3 --> X3(("XOR"))
+    R1 --> X3
+    X3 --> R2["R'' = R' XOR F(L', Key3)"]
+
+    L1 --> OUT["scrambled 64-bit value = L' << 32 | R''"]
+    R2 --> OUT

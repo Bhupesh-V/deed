@@ -1,0 +1,11 @@
+flowchart LR
+    Rows["20,000,000 rows
+    split into 4,000 batches of 5,000"] --> Q[("shared batch queue")]
+    Q --> W1[worker 1]
+    Q --> W2[worker 2]
+    Q --> W3[worker 3]
+    Q --> W4["worker N = CPU cores"]
+    W1 --> DB[(Postgres COPY)]
+    W2 --> DB
+    W3 --> DB
+    W4 --> DB

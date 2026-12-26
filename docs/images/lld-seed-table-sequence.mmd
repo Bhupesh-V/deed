@@ -1,0 +1,23 @@
+sequenceDiagram
+    participant CLI
+    participant Feeder
+    participant Stream
+    participant DB as DB adapter
+    participant Postgres
+
+    Note over CLI: runs once per table, concurrently, gated by ready channels,<br/>see Section 2.3 for the concurrency diagram
+
+    CLI->>+Feeder: prepare this table's columns and row generator
+    Feeder->>+Stream: build a parallel row generator for this table
+    Stream->>Stream: spread row generation across every CPU core,<br/>see Section 2.4
+    Stream-->>-Feeder: row generator ready
+    Feeder-->>-CLI: columns and row generator
+
+    CLI->>+DB: bulk-load the generated rows
+    DB->>Postgres: stream rows in large batches
+    DB-->>-CLI: rows inserted
+
+    CLI->>+DB: read back this table's actual id range
+    DB-->>-CLI: lower and upper bounds
+
+    CLI->>CLI: record the bounds, then signal dependent tables that this one is done

@@ -1,0 +1,16 @@
+flowchart LR
+    subgraph Setup["one-time setup, O(k)"]
+        W["weights
+        PAID 60, SHIPPED 20,
+        PENDING 10, CANCELLED 10"] --> T["alias table
+        4 buckets: prob[], alias[]"]
+    end
+
+    subgraph PerRow["every row, O(1)"]
+        R["ratio r in [0,1)"] --> B["bucket i = floor(r * 4)"]
+        B --> D{"frac < prob[i] ?"}
+        D -->|yes| O1["outcome = i"]
+        D -->|no| O2["outcome = alias[i]"]
+    end
+
+    T -.-> D

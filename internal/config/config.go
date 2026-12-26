@@ -14,6 +14,10 @@ type ColumnRule struct {
 	NullPercentage  float32         `json:"nullPercentage,omitempty"`
 	Pattern         string          `json:"pattern,omitempty"`
 	Spec            json.RawMessage `json:"spec,omitempty"`
+	// Weights picks one of its keys per row with probability proportional to
+	// its value (e.g. {"PAID": 60, "PENDING": 10} skews ~6x towards "PAID").
+	// Mutually exclusive with Pattern.
+	Weights map[string]float64 `json:"weights,omitempty"`
 }
 
 // TableRule represents table-level generation rules.

@@ -13,6 +13,7 @@ import (
 	"math/rand"
 	"net"
 	"runtime"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -49,6 +50,11 @@ type Stream struct {
 	cancel       context.CancelFunc
 	baseTime     time.Time
 	colKeys      []string
+
+	// Precomputed once per column (not per row) so weighted generation stays
+	// O(1) per row instead of re-scanning weights on every call to generate.
+	aliasTables  []*calc.AliasTable
+	weightValues [][]string
 }
 
 func New(
@@ -71,23 +77,63 @@ func New(
 		colKeys[idx] = fmt.Sprintf("%s:%s", entity.Name, col.Name)
 	}
 
+	aliasTables, weightValues := buildAliasTables(config, entity, targetCols)
+
 	st := &Stream{
-		targetCols: targetCols,
-		totalCount: totalRows,
-		entity:     entity,
-		config:     config,
-		entities:   entities,
-		bounds:     bounds,
-		faker:      fake.New(),
-		batchChan:  batchChan,
-		cancel:     cancel,
-		baseTime:   baseTime,
-		colKeys:    colKeys,
+		targetCols:   targetCols,
+		totalCount:   totalRows,
+		entity:       entity,
+		config:       config,
+		entities:     entities,
+		bounds:       bounds,
+		faker:        fake.New(),
+		batchChan:    batchChan,
+		cancel:       cancel,
+		baseTime:     baseTime,
+		colKeys:      colKeys,
+		aliasTables:  aliasTables,
+		weightValues: weightValues,
 	}
 
 	go st.startWorkerPool(ctx, batchSize, workers)
 
 	return st
+}
+
+// buildAliasTables precomputes one calc.AliasTable per weighted column, once
+// per column rather than once per row — the per-row Sample call is then O(1)
+// regardless of how many weighted values a column has.
+func buildAliasTables(cfg *config.Config, entity *models.Entity, targetCols []models.Column) ([]*calc.AliasTable, [][]string) {
+	aliasTables := make([]*calc.AliasTable, len(targetCols))
+	weightValues := make([][]string, len(targetCols))
+
+	tr := cfg.TableRule(entity.Name)
+	if tr == nil {
+		return aliasTables, weightValues
+	}
+
+	for idx, col := range targetCols {
+		rule, ok := tr.Columns[col.Name]
+		if !ok || len(rule.Weights) == 0 {
+			continue
+		}
+
+		values := make([]string, 0, len(rule.Weights))
+		for v := range rule.Weights {
+			values = append(values, v)
+		}
+		sort.Strings(values) // stable ordering so alias table indices are reproducible
+
+		weights := make([]float64, len(values))
+		for i, v := range values {
+			weights[i] = rule.Weights[v]
+		}
+
+		aliasTables[idx] = calc.NewAliasTable(weights)
+		weightValues[idx] = values
+	}
+
+	return aliasTables, weightValues
 }
 
 func (st *Stream) startWorkerPool(ctx context.Context, batchSize int, workers int) {
@@ -199,6 +245,14 @@ func (st *Stream) generate(cIdx int, col models.Column, rowIndex int64) any {
 
 		if calc.DeterministicRatio(rowIndex, uniqueCounterKey) < targetRatio {
 			return nil
+		}
+	}
+
+	if colRule != nil && len(colRule.Weights) > 0 {
+		if table := st.aliasTables[cIdx]; table != nil {
+			ratio := float64(calc.DeterministicRatio(rowIndex, uniqueCounterKey))
+			pick := table.Sample(ratio)
+			return st.weightValues[cIdx][pick]
 		}
 	}
 

@@ -113,6 +113,21 @@ To customize how mock data is generated, create a `deed.json` file in your proje
     },
     "countries": {
       "count": 50
+    },
+    "orders": {
+      "columns": {
+        "status": {
+          // Picks a value per row with probability proportional to its weight
+          // (here: ~60% PAID, ~20% SHIPPED, ~10% PENDING, ~10% CANCELLED).
+          // Mutually exclusive with "pattern" on the same column.
+          "weights": {
+            "PAID": 60,
+            "SHIPPED": 20,
+            "PENDING": 10,
+            "CANCELLED": 10
+          }
+        }
+      }
     }
   }
 }

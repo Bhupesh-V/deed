@@ -1,0 +1,22 @@
+sequenceDiagram
+    participant User
+    participant CLI
+    participant Config
+    participant DB as DB adapter
+    participant Resolver
+    participant Feeder
+
+    User->>CLI: deed seed --dsn --tables --count --config
+    CLI->>Config: load the generation rules from the config file
+    Note over Config: --config isn't marked required,<br/>but loading it always happens, so an empty<br/>path fails the whole command
+
+    CLI->>+DB: connect, then fetch the full schema
+    DB-->>-CLI: tables, columns, and constraints
+
+    CLI->>+Resolver: build the dependency tree for each requested table
+    Resolver-->>-CLI: tree printed, required ancestors recorded
+    CLI->>+Resolver: collapse into the final, deduplicated list of tables to seed
+    Resolver-->>-CLI: tables to ingest
+
+    CLI->>+Feeder: resolve row counts and validate the schema for those tables
+    Feeder-->>-CLI: ready to seed, or a validation error

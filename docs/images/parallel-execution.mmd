@@ -1,0 +1,15 @@
+sequenceDiagram
+    participant Countries
+    participant Users
+    participant Orders
+    participant Shipments
+
+    par seed independent tables at the same time
+        Countries->>Countries: seeding (no dependencies)
+    and
+        Users->>Users: seeding (no dependencies)
+    end
+    Users-->>Orders: users done, ready signal
+    Orders->>Orders: seeding (waits for users)
+    Orders-->>Shipments: orders done, ready signal
+    Shipments->>Shipments: seeding (waits for orders)

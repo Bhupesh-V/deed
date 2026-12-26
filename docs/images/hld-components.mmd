@@ -1,0 +1,13 @@
+flowchart TD
+    CLI["CLI (seed, config init)"] --> Config["Config"]
+    CLI --> Orchestrator["Orchestrator"]
+
+    Orchestrator --> Resolver["Resolver"]
+    Orchestrator --> Feeder["Feeder"]
+    Orchestrator --> DBI["Database interface"]
+
+    Feeder --> Stream["Stream"]
+    Stream --> Generators["Value generators (calc, fake, uuid)"]
+
+    DBI --> PGAdapter["Postgres adapter"]
+    PGAdapter --> PG[(Postgres)]

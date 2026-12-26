@@ -1,0 +1,10 @@
+graph TD
+    PV[proof_verifications] --> DP[delivery_proofs]
+    DP --> STE[shipment_tracking_events]
+    STE --> SH[shipments]
+    SH --> OR[orders]
+    SH --> SC[shipping_carriers]
+    SH --> UA[user_addresses]
+    OR --> U[users]
+    UA --> U
+    UA --> CO[countries]

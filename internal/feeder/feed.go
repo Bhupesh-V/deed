@@ -57,6 +57,15 @@ func (s *Feeder) validateSchema(tablesToIngest []string) error {
 		tr := s.config.TableRule(table)
 
 		for _, col := range e.Columns {
+			if tr != nil {
+				if rule, ok := tr.Columns[col.Name]; ok && rule.Pattern != "" && len(rule.Weights) > 0 {
+					errs = append(errs, fmt.Errorf(
+						"[%s] column [%s] sets both [pattern] and [weights] — these are mutually exclusive",
+						e.Name, col.Name,
+					))
+				}
+			}
+
 			parent, isFK := col.FK()
 
 			// A UNIQUE FK column can hold at most as many distinct values as

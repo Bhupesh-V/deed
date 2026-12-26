@@ -76,5 +76,6 @@ func (r ColumnRule) isEmpty() bool {
 		r.TruePercentage == 0 &&
 		r.FalsePercentage == 0 &&
 		r.Pattern == "" &&
-		len(r.Spec) == 0
+		len(r.Spec) == 0 &&
+		len(r.Weights) == 0
 }

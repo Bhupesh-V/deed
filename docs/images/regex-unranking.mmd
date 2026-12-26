@@ -1,0 +1,14 @@
+flowchart TD
+    P["pattern: ^ORD-[0-9]{4}$"] --> C["concat node
+    capacity = capacity(Literal) x capacity(Repeat)"]
+    C --> L["literal 'ORD-'
+    capacity = 1"]
+    C --> Rp["repeat [0-9]{4}
+    capacity = 10 x 10 x 10 x 10 = 10000"]
+
+    Idx["row index 42"] --> Scramble["scramble (same shuffle as #2)
+    Permute(42, 10000) = 5942"]
+    Scramble --> Decode["decode(5942) against capacity 10000"]
+    Rp -.-> Decode
+    Decode --> Res["'ORD-' + digits(5942) = 'ORD-5942'"]
+    L -.-> Res
