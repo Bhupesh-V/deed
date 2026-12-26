@@ -17,10 +17,10 @@ here.
 |---|---|---|
 | CLI | `cmd` | Parses flags, wires config + database + orchestrator together for `seed` and `config init` |
 | Config | `internal/config` | Parses `deed.json` into per-table/per-column generation rules; `generate.go` scaffolds a starter config from a live schema |
-| Database interface | `database` | Defines the `Database` interface (`GetEntities`, `Ingest`, `GetBounds`) that the orchestrator and feeder depend on, not a concrete database |
+| Database interface | `database` | Defines the `Database` interface (`GetEntities`, `Ingest`, `GetBounds`, `GetColumnPairs`) that the orchestrator and feeder depend on, not a concrete database |
 | Postgres adapter | `database/postgres` | The only current `Database` implementation: schema introspection via `information_schema`/`pg_catalog`, bulk load via `COPY` |
-| Resolver | `internal/resolver` | Walks foreign keys to build each table's dependency tree and the deduplicated set of tables required to seed a target |
-| Feeder | `internal/feeder` | Resolves row counts (including UNIQUE-FK capping), validates the schema against cardinality limits, prepares a `Stream` per table |
+| Resolver | `internal/resolver` | Walks foreign keys to build each table's dependency tree and the deduplicated set of tables required to seed a target; also detects pairs of FK columns that should be generated together (`FindCorrelatedFKGroups`, `algorithms.md` Section 8) |
+| Feeder | `internal/feeder` | Resolves row counts (including UNIQUE-FK capping), validates the schema against cardinality limits, builds any correlated-FK index via `GetColumnPairs`, prepares a `Stream` per table |
 | Stream | `internal/stream` | Parallel row generation: partitions rows into batches across a worker pool, dispatches each column to the right value generator |
 | Value generators | `pkg/calc`, `pkg/fake`, `pkg/uuid` | The algorithms that actually produce column values (covered in `algorithms.md`) |
 | Orchestrator | `internal/deed` | `Start()` ties the above together: fetches the schema, resolves dependencies, and runs one seeding goroutine per table with dependency-gated concurrency |

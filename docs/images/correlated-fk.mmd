@@ -1,0 +1,16 @@
+flowchart LR
+    subgraph Setup["one-time build, O(M)"]
+        R["routes table
+        (warehouse_id, id) pairs"] --> I["index
+        warehouse_id -> route ids"]
+    end
+
+    subgraph PerRow["every row, O(1)"]
+        K["pick a warehouse_id
+        from the index's keys"] --> B["look up its bucket
+        of matching route ids"]
+        B --> P["pick one route id
+        from that bucket"]
+    end
+
+    I -.-> B

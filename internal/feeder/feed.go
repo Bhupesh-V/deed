@@ -5,9 +5,11 @@ import (
 	"deed/database"
 	"deed/internal/config"
 	"deed/internal/models"
+	"deed/internal/resolver"
 	"deed/internal/stream"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 
@@ -209,6 +211,11 @@ func (f *Feeder) Prepare(
 		colNames = append(colNames, col.Name)
 	}
 
+	correlatedGroups, err := f.resolveCorrelatedGroups(ctx, entity, entities)
+	if err != nil {
+		return nil, nil, err
+	}
+
 	const channelBatchSize = 5000
 
 	st := stream.New(
@@ -220,9 +227,52 @@ func (f *Feeder) Prepare(
 		entities,
 		bounds,
 		config,
+		correlatedGroups,
 	)
 
 	return colNames, st, nil
+}
+
+// resolveCorrelatedGroups builds a one-time correlation index for every
+// CorrelatedFKGroup detected on entity, fetching each bridge table's data
+// once via db.GetColumnPairs rather than per row — see
+// resolver.FindCorrelatedFKGroups and docs/algorithms.md.
+func (f *Feeder) resolveCorrelatedGroups(ctx context.Context, entity *models.Entity, entities map[string]*models.Entity) ([]stream.CorrelatedGroup, error) {
+	detected := resolver.FindCorrelatedFKGroups(entity, entities)
+	if len(detected) == 0 {
+		return nil, nil
+	}
+
+	groups := make([]stream.CorrelatedGroup, 0, len(detected))
+	for _, g := range detected {
+		corrParent := entities[g.CorrelatedParent]
+		if corrParent == nil || corrParent.PK() == nil {
+			continue
+		}
+
+		index, err := f.db.GetColumnPairs(ctx, g.CorrelatedParent, g.BridgeColumn, corrParent.PK().Name)
+		if err != nil {
+			return nil, fmt.Errorf("failed to resolve correlated FK group [%s -> %s]: %w", g.KeyColumn, g.CorrelatedColumn, err)
+		}
+		if len(index) == 0 {
+			continue
+		}
+
+		keys := make([]int64, 0, len(index))
+		for k := range index {
+			keys = append(keys, k)
+		}
+		slices.Sort(keys)
+
+		groups = append(groups, stream.CorrelatedGroup{
+			KeyColumn:        g.KeyColumn,
+			CorrelatedColumn: g.CorrelatedColumn,
+			Index:            index,
+			DistinctKeys:     keys,
+		})
+	}
+
+	return groups, nil
 }
 
 // GetRowCount resolves the target row count for a table. Explicit config

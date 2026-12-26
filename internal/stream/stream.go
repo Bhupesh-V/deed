@@ -55,6 +55,51 @@ type Stream struct {
 	// O(1) per row instead of re-scanning weights on every call to generate.
 	aliasTables  []*calc.AliasTable
 	weightValues [][]string
+
+	// Precomputed once per correlated FK relationship (not per row) — see
+	// buildCorrelatedGroups and docs/algorithms.md for the hash-join
+	// build/probe this implements.
+	correlatedGroups []*resolvedCorrelatedGroup
+}
+
+// CorrelatedGroup is a prebuilt correlation index pairing two FK columns
+// that should be generated together rather than independently, because
+// their parent tables are themselves linked by a foreign key (see
+// resolver.FindCorrelatedFKGroups). Built once per correlated relationship
+// by the feeder, not per row.
+type CorrelatedGroup struct {
+	KeyColumn        string
+	CorrelatedColumn string
+	Index            map[int64][]int64 // keyVal -> correlated parent PKs
+	DistinctKeys     []int64           // sorted, for deterministic indexing
+}
+
+// resolvedCorrelatedGroup is a CorrelatedGroup with column names resolved to
+// indices into targetCols, plus its own counters for deterministic,
+// reproducible picks (same calc.HashCounter shuffle used everywhere else).
+type resolvedCorrelatedGroup struct {
+	keyCIdx    int
+	corrCIdx   int
+	keyColKey  string
+	corrColKey string
+	keyRule    *config.ColumnRule
+	corrRule   *config.ColumnRule
+
+	index        map[int64][]int64
+	distinctKeys []int64
+
+	keyCounter atomic.Int64
+
+	// One counter per distinctKeys entry, incremented only when that key is
+	// picked — NOT a single shared counter. A shared counter advancing once
+	// per row would move in lockstep with keyCounter, and since
+	// calc.Permute's shuffle is periodic in its modulus, a bucket whose size
+	// evenly divides that period would always land on the same index for a
+	// given key (verified empirically: a 20-key/~5-per-bucket setup picked
+	// exactly 1 of 5 routes per warehouse, every time). Per-key counters
+	// advance at that key's own natural cadence instead, breaking the
+	// alignment.
+	bucketCounters []atomic.Int64
 }
 
 func New(
@@ -66,6 +111,7 @@ func New(
 	entities map[string]*models.Entity,
 	bounds *sync.Map,
 	config *config.Config,
+	correlatedGroups []CorrelatedGroup,
 ) *Stream {
 	workers := runtime.NumCPU()
 	batchChan := make(chan [][]any, workers*4)
@@ -78,21 +124,23 @@ func New(
 	}
 
 	aliasTables, weightValues := buildAliasTables(config, entity, targetCols)
+	resolvedGroups := buildCorrelatedGroups(config, entity, targetCols, colKeys, correlatedGroups)
 
 	st := &Stream{
-		targetCols:   targetCols,
-		totalCount:   totalRows,
-		entity:       entity,
-		config:       config,
-		entities:     entities,
-		bounds:       bounds,
-		faker:        fake.New(),
-		batchChan:    batchChan,
-		cancel:       cancel,
-		baseTime:     baseTime,
-		colKeys:      colKeys,
-		aliasTables:  aliasTables,
-		weightValues: weightValues,
+		targetCols:       targetCols,
+		totalCount:       totalRows,
+		entity:           entity,
+		config:           config,
+		entities:         entities,
+		bounds:           bounds,
+		faker:            fake.New(),
+		batchChan:        batchChan,
+		cancel:           cancel,
+		baseTime:         baseTime,
+		colKeys:          colKeys,
+		aliasTables:      aliasTables,
+		weightValues:     weightValues,
+		correlatedGroups: resolvedGroups,
 	}
 
 	go st.startWorkerPool(ctx, batchSize, workers)
@@ -136,6 +184,108 @@ func buildAliasTables(cfg *config.Config, entity *models.Entity, targetCols []mo
 	return aliasTables, weightValues
 }
 
+// buildCorrelatedGroups resolves each CorrelatedGroup's column names into
+// indices into targetCols, once per Stream rather than once per row — see
+// CorrelatedGroup and docs/algorithms.md for why these columns are
+// generated together instead of independently.
+func buildCorrelatedGroups(cfg *config.Config, entity *models.Entity, targetCols []models.Column, colKeys []string, groups []CorrelatedGroup) []*resolvedCorrelatedGroup {
+	if len(groups) == 0 {
+		return nil
+	}
+
+	colIdx := make(map[string]int, len(targetCols))
+	for idx, col := range targetCols {
+		colIdx[col.Name] = idx
+	}
+
+	tr := cfg.TableRule(entity.Name)
+
+	var resolved []*resolvedCorrelatedGroup
+	for _, g := range groups {
+		keyCIdx, keyOk := colIdx[g.KeyColumn]
+		corrCIdx, corrOk := colIdx[g.CorrelatedColumn]
+		if !keyOk || !corrOk || len(g.DistinctKeys) == 0 {
+			continue
+		}
+
+		var keyRule, corrRule *config.ColumnRule
+		if tr != nil {
+			if rule, ok := tr.Columns[g.KeyColumn]; ok {
+				keyRule = &rule
+			}
+			if rule, ok := tr.Columns[g.CorrelatedColumn]; ok {
+				corrRule = &rule
+			}
+		}
+
+		resolved = append(resolved, &resolvedCorrelatedGroup{
+			keyCIdx:        keyCIdx,
+			corrCIdx:       corrCIdx,
+			keyColKey:      colKeys[keyCIdx],
+			corrColKey:     colKeys[corrCIdx],
+			keyRule:        keyRule,
+			corrRule:       corrRule,
+			index:          g.Index,
+			distinctKeys:   g.DistinctKeys,
+			bucketCounters: make([]atomic.Int64, len(g.DistinctKeys)),
+		})
+	}
+
+	return resolved
+}
+
+// resolveCorrelatedGroups fills in both columns of every correlated group
+// for this row, picking a real (key, correlated) pair from the prebuilt
+// index instead of resolving each column independently — see
+// docs/algorithms.md for the hash-join build/probe this implements. Returns
+// the column indices it resolved so the caller can skip them in the normal
+// per-column loop.
+func (st *Stream) resolveCorrelatedGroups(row []any, rowIndex int64) map[int]bool {
+	if len(st.correlatedGroups) == 0 {
+		return nil
+	}
+
+	resolved := make(map[int]bool, len(st.correlatedGroups)*2)
+	for _, g := range st.correlatedGroups {
+		// Opportunistic: if either column would roll NULL this row, skip the
+		// correlated pick and let the normal independent path handle both
+		// columns, preserving existing NULL semantics exactly.
+		if rollsNull(g.keyRule, rowIndex, g.keyColKey) || rollsNull(g.corrRule, rowIndex, g.corrColKey) {
+			continue
+		}
+
+		keyCounter := g.keyCounter.Add(1) - 1
+		keyIdx := calc.HashCounter(keyCounter, 0, int64(len(g.distinctKeys)-1))
+		keyVal := g.distinctKeys[keyIdx]
+
+		bucket := g.index[keyVal]
+		bucketCounter := g.bucketCounters[keyIdx].Add(1) - 1
+		pkIdx := calc.HashCounter(bucketCounter, 0, int64(len(bucket)-1))
+		pkVal := bucket[pkIdx]
+
+		row[g.keyCIdx] = keyVal
+		row[g.corrCIdx] = pkVal
+		resolved[g.keyCIdx] = true
+		resolved[g.corrCIdx] = true
+	}
+
+	return resolved
+}
+
+// rollsNull reports whether colKey's configured NullPercentage rolls NULL
+// for this row, using the same deterministic ratio every other null check
+// in this package uses.
+func rollsNull(rule *config.ColumnRule, rowIndex int64, colKey string) bool {
+	if rule == nil || rule.NullPercentage <= 0 {
+		return false
+	}
+	targetPct := rule.NullPercentage
+	if targetPct > 100 {
+		targetPct = 100
+	}
+	return calc.DeterministicRatio(rowIndex, colKey) < targetPct/100.0
+}
+
 func (st *Stream) startWorkerPool(ctx context.Context, batchSize int, workers int) {
 	defer close(st.batchChan)
 
@@ -175,7 +325,11 @@ func (st *Stream) startWorkerPool(ctx context.Context, batchSize int, workers in
 				for i := range currentBatchSize {
 					rowIndex := startRow + i + 1
 					row := make([]any, len(st.targetCols))
+					resolved := st.resolveCorrelatedGroups(row, rowIndex)
 					for cIdx, col := range st.targetCols {
+						if resolved[cIdx] {
+							continue
+						}
 						row[cIdx] = st.generate(cIdx, col, rowIndex)
 					}
 					batch[i] = row
@@ -231,21 +385,8 @@ func (st *Stream) generate(cIdx int, col models.Column, rowIndex int64) any {
 		}
 	}
 
-	if colRule != nil && colRule.NullPercentage > 0 {
-		// Clamp input nullPercentage to 100% max
-		targetPct := colRule.NullPercentage
-		if targetPct > 100 {
-			targetPct = 100
-		} else if targetPct < 0 {
-			targetPct = 0
-		}
-
-		// Express percent as a ratio [0.0, 1.0]
-		targetRatio := targetPct / 100.0
-
-		if calc.DeterministicRatio(rowIndex, uniqueCounterKey) < targetRatio {
-			return nil
-		}
+	if rollsNull(colRule, rowIndex, uniqueCounterKey) {
+		return nil
 	}
 
 	if colRule != nil && len(colRule.Weights) > 0 {

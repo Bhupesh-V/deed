@@ -410,6 +410,34 @@ func (p *postgres) GetBounds(ctx context.Context, tableName string, colName stri
 	return minVal, maxVal, nil
 }
 
+func (p *postgres) GetColumnPairs(ctx context.Context, table, keyCol, pkCol string) (map[int64][]int64, error) {
+	tbl := pgx.Identifier{table}.Sanitize()
+	key := pgx.Identifier{keyCol}.Sanitize()
+	pk := pgx.Identifier{pkCol}.Sanitize()
+
+	query := fmt.Sprintf(`SELECT %s, %s FROM %s WHERE %s IS NOT NULL`, key, pk, tbl, key)
+
+	rows, err := p.pg.Query(ctx, query)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get column pairs for %s(%s, %s): %w", table, keyCol, pkCol, err)
+	}
+	defer rows.Close()
+
+	result := make(map[int64][]int64)
+	for rows.Next() {
+		var k, v int64
+		if err := rows.Scan(&k, &v); err != nil {
+			return nil, fmt.Errorf("failed to scan column pair for %s(%s, %s): %w", table, keyCol, pkCol, err)
+		}
+		result[k] = append(result[k], v)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("failed reading column pairs for %s(%s, %s): %w", table, keyCol, pkCol, err)
+	}
+
+	return result, nil
+}
+
 // chunkAdapter wraps your RowStream and limits execution to chunkSize rows per COPY pass.
 type chunkAdapter struct {
 	stream     stream.RowStream

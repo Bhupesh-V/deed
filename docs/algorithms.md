@@ -1,8 +1,10 @@
 # Algorithms in `deed`
 
-Seven algorithms behind `deed`'s data generation.
-Each entry covers the problem it solves, a tiny example, the math behind it
-with a verified worked example, and where to find it in the code.
+Eight algorithms behind `deed`'s data generation.
+Each entry explains the problem two ways — why `deed` specifically needs
+it, then the general math/CS version of the same problem — followed by a
+tiny example, the math behind it with a verified worked example, and where
+to find it in the code.
 
 Orchestration-level concerns — how `deed` parallelizes work across tables
 and within a table — live in `design.md` instead, since those are system
@@ -43,10 +45,17 @@ The vocabulary the entries below assume.
 
 ## 1. Feistel cipher — turns sequential IDs into scrambled UUIDs
 
-**Problem:** Row 1, row 2, row 3... are boring and predictable. A UUID
-generated straight from a counter would let anyone guess "row 6 comes right
-after row 5." The UUID needs to look random while staying 100% reproducible
-from the same row number.
+**Why `deed` needs this:** `deed` tracks rows with a plain internal counter
+— 1, 2, 3... — because that's simple and fast. But handing that counter
+straight out as a UUID would let anyone looking at the seeded data guess
+"row 6 comes right after row 5," which real data never looks like. `deed`
+also needs row 5 to get the *exact same* UUID every time you re-run the
+same seed command, so test fixtures stay reproducible.
+
+**The general problem:** Turn a sequential counter into a scrambled-looking
+value of the same size, with no two counters ever producing the same
+output and no lookup table stored anywhere — a reversible, deterministic
+shuffle.
 
 **Example:** Split a number into a left half and a right half. Mix the right
 half into the left, then mix that new left half into the right, three times
@@ -81,10 +90,17 @@ Three consecutive row numbers, three unrelated-looking UUIDs — but
 
 ## 2. 128-bit modular multiplication — shuffles tens of millions of rows without a shuffled list
 
-**Problem:** Generate N unique values from a range, each appearing exactly
-once, in shuffled order — like dealing a full deck of cards with no repeats —
-but N can be in the tens of millions, too many to hold in memory as an actual
-shuffled array.
+**Why `deed` needs this:** When `deed` fills a UNIQUE or foreign-key column
+across millions of rows, every row needs its own distinct value from a
+fixed range. Mapping row 1→1, row 2→2 sequentially would avoid collisions,
+but makes every relationship in the seeded data look artificially tidy —
+real data is messier. Picking randomly and retrying on collision also gets
+slower the fuller the range gets.
+
+**The general problem:** Assign each of N row numbers a distinct value from
+a same-sized range, in shuffled order — like dealing a full deck of cards
+with no repeats — without pre-building or storing the full shuffled list,
+especially once N is in the tens of millions.
 
 **Example:** Instead of pre-shuffling a list, each row asks "where do I go?"
 and gets the answer from a single multiply-and-remainder calculation. Every
@@ -122,8 +138,16 @@ Digital Signal Processor*, CRYPTO 1986)
 
 ## 3. Hashed ratio (FNV-1a + murmur3 finalizer) — a repeatable weighted coin flip per row
 
-**Problem:** Decide things like "should row 42's `email` column be NULL?"
-consistently every time `deed` runs, without storing a decision anywhere.
+**Why `deed` needs this:** `deed` generates rows in parallel, across many
+CPU cores, in no particular order. It still needs to decide things like
+"should row 42's `email` column be NULL?" the exact same way every time you
+re-run the same seed command — without any one worker remembering what
+another worker decided for a different row.
+
+**The general problem:** Turn an (id, category) pair into a number that
+looks randomly spread across `[0,1)`, while actually being a pure, stateless
+function of its inputs — same inputs always give the same output, with
+nothing shared or remembered between calls.
 
 **Example:** Feed `(row number, column name)` through a hash function and get
 back a number between 0 and 1. Row 42 always lands on the same number, so
@@ -158,10 +182,15 @@ rows 2 and 42 (both > 0.5) don't.
 
 ## 4. Alias method (Vose's algorithm) — instant weighted dice rolls
 
-**Problem:** Roll a weighted die with any number of sides — e.g. an `orders`
-table where 60% of rows should be `PAID`, 20% `SHIPPED`, 10% `PENDING`, 10%
-`CANCELLED` — millions of times, without re-scanning the weight list on every
-roll.
+**Why `deed` needs this:** `deed` lets you weight a column's values — e.g.
+an `orders` table where 60% of rows should be `PAID`, 20% `SHIPPED`, 10%
+`PENDING`, 10% `CANCELLED` — and has to make that weighted pick for every
+one of potentially millions of rows. Rescanning the weight list on every
+single row would get slower the more possible values a column has.
+
+**The general problem:** Roll a weighted die with any number of sides, as
+fast as a fair coin flip, no matter how many sides it has or how skewed the
+weights are.
 
 **Example:** Build a small lookup table once, up front, for the four
 outcomes and their weights. After that, every single roll is one lookup,
@@ -203,9 +232,17 @@ Transactions on Software Engineering, 1991; walkthrough:
 
 ## 5. Combinatorial unranking — collision-free values from a regex pattern
 
-**Problem:** A pattern like `^ORD-[0-9]{4}$` matches exactly 10,000 strings
-(`ORD-0000` through `ORD-9999`). Generating a random match and checking "have
-I used this one already?" gets slower and riskier the more rows you need.
+**Why `deed` needs this:** `deed` lets you give a UNIQUE column a regex
+pattern — e.g. an order number `ORD-####` — and has to produce a different
+matching string for every one of potentially millions of rows, without ever
+repeating one, and without keeping a growing "already used" set in memory
+to check against (that set would only get slower and bigger as rows pile
+up).
+
+**The general problem:** A pattern like `^ORD-[0-9]{4}$` matches exactly
+10,000 strings (`ORD-0000` through `ORD-9999`). Given the Nth such string is
+wanted, produce it directly — without generating or checking any of the
+strings before it.
 
 **Example:** `deed` first works out there are exactly 10,000 possible
 matches, then scrambles the row number into a random-looking position in
@@ -246,8 +283,14 @@ in #2, not a special case in the regex code.)
 
 ## 6. Mixed-radix base-52 encoding — unique strings without digits
 
-**Problem:** Generate unique string values (for columns with no pattern
-configured) using only letters.
+**Why `deed` needs this:** When a text column has no pattern configured,
+`deed` still has to fill it with something that looks like a unique value
+per row, using only letters, for however many rows you ask for — without a
+lookup table tracking what's already been used.
+
+**The general problem:** Represent a number using an alphabet of letters
+instead of digits — the same idea as decimal using 0–9, just with a
+different, reversible "alphabet."
 
 **Example:** The row number is first scrambled with a small multiply-and-remainder
 step (the same shuffling idea as #2, done locally within the 52-letter
@@ -279,9 +322,15 @@ idx=1: scrambled = (1 * 901 + 387) mod 2704 = 1288 -> "Yo"
 
 ## 7. Dependency-graph walk — finding every table a seed needs first
 
-**Problem:** Before seeding `orders`, `deed` must know every table `orders`
-depends on, directly or through a chain (`orders` → `users` → `countries`),
-so parent rows exist before child rows reference them.
+**Why `deed` needs this:** You might only ask `deed` to seed `orders`, but
+`orders` has a foreign key to `users`, which has one to `countries`. `deed`
+has to discover and seed all of those parent tables first, in the right
+order, or the insert into `orders` fails outright with a foreign-key
+violation.
+
+**The general problem:** Starting from one node in a graph of "depends-on"
+edges, find every node that has to come first — without getting stuck in an
+infinite loop if the graph has a cycle.
 
 **Example:** Starting from a target table, follow every foreign key to its
 parent table, then do the same for each parent, and so on — like asking
@@ -299,3 +348,72 @@ This is the actual dependency chain from `README.md`'s own test run, for
 
 **Source:** R. Tarjan, [*Depth-First Search and Linear Graph Algorithms*](https://dl.acm.org/doi/10.1137/0201010),
 SIAM Journal on Computing, 1972
+
+## 8. Hash join (build/probe) — keeping two FK columns on the same row consistent
+
+**Why `deed` needs this:** `deed` resolves FK columns independently by
+default: pick a random valid `warehouse_id`, separately pick a random valid
+`route_id`. Both are individually valid, but nothing guarantees they
+agree — a real `routes` row already references a specific `warehouses` row,
+so a real shipment's two FK columns always co-occur. Generating them
+independently can produce a row where they don't, which breaks anything
+that assumes multi-table lineage consistency, like cascade-delete testing.
+Re-querying the database per row to check "does a matching route exist"
+would fix it, but turns every row into a network round trip — too slow at
+the row counts `deed` targets.
+
+**The general problem:** Given two tables linked by a real foreign key, and
+needing to generate a new row that references both, pick values from each
+table that are actually consistent with that relationship — cheaply, for
+every row. The classic version of this is a database join; the twist here
+is needing an answer per generated row, not a one-time query result.
+
+**Example:** Fetch every `(warehouse_id, route_id)` pair from `routes`
+*once*, up front, and group them by `warehouse_id` into an in-memory index.
+From then on, every row just picks a `warehouse_id` that's a real key in
+that index, looks up its bucket of matching routes, and picks one — no
+database round trip, and the two columns are correct by construction
+because they both came from the same real row in `routes`.
+
+![Hash join diagram](images/correlated-fk.png)
+([diagram source](images/correlated-fk.mmd))
+
+**Math:** Build phase groups $M$ rows from the bridging table (here,
+`routes`) by key — $O(M)$, once per correlated relationship, not once per
+row of the table being generated. Probe phase is two `HashCounter` shuffles
+per row — $O(1)$, same complexity class as every other FK column `deed`
+generates:
+
+$$\text{keyIdx} = \text{HashCounter}(c_1, 0, |\text{keys}| - 1), \qquad \text{keyVal} = \text{keys}[\text{keyIdx}]$$
+
+$$\text{bucket} = \text{index}[\text{keyVal}], \qquad \text{pkIdx} = \text{HashCounter}(c_2, 0, |\text{bucket}| - 1)$$
+
+$c_1$ and $c_2$ must be independent counters — using one shared counter for
+both picks was an early bug here: since `calc.Permute`'s shuffle is
+periodic in its modulus, a bucket size that evenly divides the key range's
+period lands on the exact same `pkIdx` every time for a given key. The fix
+is a separate counter per distinct key, advancing only when that key is
+picked, which breaks the alignment.
+
+Worked example, verified by running the real pick logic against a tiny
+3-key index (`1: [101,102]`, `2: [201]`, `3: [301,302]`):
+
+```
+row 0: warehouse_id=1, route_id=101
+row 1: warehouse_id=2, route_id=201
+row 2: warehouse_id=3, route_id=301
+row 3: warehouse_id=1, route_id=102
+row 4: warehouse_id=2, route_id=201
+row 5: warehouse_id=3, route_id=302
+```
+
+Every `route_id` above is one that warehouse really has in the index — none
+are picked independently.
+
+**Where:** `internal/resolver/correlate.go` — `FindCorrelatedFKGroups`;
+`internal/stream/stream.go` — `resolveCorrelatedGroups`, `buildCorrelatedGroups`.
+
+**Source:** classic relational query-processing technique; see
+H. Garcia-Molina, J. D. Ullman, J. Widom, *Database Systems: The Complete
+Book*, 2nd ed. — the "Hash-Join Algorithm" section covers the build/probe
+shape this follows.
