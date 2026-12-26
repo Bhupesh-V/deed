@@ -114,9 +114,32 @@ load: build-env
 test:
     go test -race ./... -coverpkg=./... -coverprofile={{COVERAGE_FILE}}
 
-# Generate unit-tests coverage report
-coverage:
+# Print a per-function coverage summary in the terminal (always runs tests first, so it's never stale)
+coverage-summary: test
+    go tool cover -func={{COVERAGE_FILE}}
+
+# Generate an HTML coverage report (always runs tests first, so it's never stale)
+coverage: test
     go tool cover -html {{COVERAGE_FILE}} -o {{COVERAGE_HTML}}
+    @echo "==> Coverage report written to {{COVERAGE_HTML}}"
+
+# Run one fuzz target for a bounded duration (usage: just fuzz ./pkg/calc FuzzMod128 15s)
+fuzz pkg target time="15s":
+    go test {{pkg}} -fuzz={{target}} -fuzztime={{time}}
+
+# Run every fuzz target in the repo briefly, one after another — Go can only
+# fuzz one target per process, so this discovers every FuzzXxx function and
+# loops rather than hardcoding the list (usage: just fuzz-all 15s)
+fuzz-all time="15s":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    grep -rlE '^func Fuzz[A-Za-z0-9_]+\(f \*testing\.F\)' --include='*_test.go' . | sort | while read -r file; do
+        pkg="$(dirname "$file")"
+        grep -oE '^func Fuzz[A-Za-z0-9_]+' "$file" | sed 's/^func //' | while read -r name; do
+            echo "==> fuzzing $name in $pkg"
+            go test "$pkg" -fuzz="^${name}\$" -fuzztime={{time}}
+        done
+    done
 
 # Install the deed binary locally in /usr/local/bin
 install: build
