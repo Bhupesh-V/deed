@@ -7,8 +7,8 @@ tiny example, the math behind it with a verified worked example, and where
 to find it in the code.
 
 Orchestration-level concerns — how `deed` parallelizes work across tables
-and within a table — live in `design.md` instead, since those are system
-design decisions, not algorithms in their own right.
+and within a table — live in `design.md`, since those are system design
+decisions in their own right, separate from the algorithms below.
 
 ## Prerequisites
 
@@ -18,7 +18,7 @@ The vocabulary the entries below assume.
   2`. Shows up everywhere here because it's how you turn "any number" into
   "a number within a fixed range" without an `if` statement.
 - **Bitwise operations** — XOR (`^`), AND (`&`), OR (`|`), and shifts (`<<`,
-  `>>`) operate on the individual bits of a number rather than its value.
+  `>>`) operate directly on the individual bits of a number.
   XOR in particular: `a ^ b ^ b = a`, which is why it shows up in anything
   reversible (like a cipher).
 - **Positional number systems (bases)** — decimal is base-10 (digits 0–9,
@@ -45,7 +45,7 @@ The vocabulary the entries below assume.
 
 ## 1. Feistel cipher — turns sequential IDs into scrambled UUIDs
 
-**Why `deed` needs this:** `deed` tracks rows with a plain internal counter
+**Use-case:** `deed` tracks rows with a plain internal counter
 — 1, 2, 3... — because that's simple and fast. But handing that counter
 straight out as a UUID would let anyone looking at the seeded data guess
 "row 6 comes right after row 5," which real data never looks like. `deed`
@@ -90,7 +90,7 @@ Three consecutive row numbers, three unrelated-looking UUIDs — but
 
 ## 2. 128-bit modular multiplication — shuffles tens of millions of rows without a shuffled list
 
-**Why `deed` needs this:** When `deed` fills a UNIQUE or foreign-key column
+**Use-case:** When `deed` fills a UNIQUE or foreign-key column
 across millions of rows, every row needs its own distinct value from a
 fixed range. Mapping row 1→1, row 2→2 sequentially would avoid collisions,
 but makes every relationship in the seeded data look artificially tidy —
@@ -138,7 +138,7 @@ Digital Signal Processor*, CRYPTO 1986)
 
 ## 3. Hashed ratio (FNV-1a + murmur3 finalizer) — a repeatable weighted coin flip per row
 
-**Why `deed` needs this:** `deed` generates rows in parallel, across many
+**Use-case:** `deed` generates rows in parallel, across many
 CPU cores, in no particular order. It still needs to decide things like
 "should row 42's `email` column be NULL?" the exact same way every time you
 re-run the same seed command — without any one worker remembering what
@@ -182,7 +182,7 @@ rows 2 and 42 (both > 0.5) don't.
 
 ## 4. Alias method (Vose's algorithm) — instant weighted dice rolls
 
-**Why `deed` needs this:** `deed` lets you weight a column's values — e.g.
+**Use-case:** `deed` lets you weight a column's values — e.g.
 an `orders` table where 60% of rows should be `PAID`, 20% `SHIPPED`, 10%
 `PENDING`, 10% `CANCELLED` — and has to make that weighted pick for every
 one of potentially millions of rows. Rescanning the weight list on every
@@ -232,7 +232,7 @@ Transactions on Software Engineering, 1991; walkthrough:
 
 ## 5. Combinatorial unranking — collision-free values from a regex pattern
 
-**Why `deed` needs this:** `deed` lets you give a UNIQUE column a regex
+**Use-case:** `deed` lets you give a UNIQUE column a regex
 pattern — e.g. an order number `ORD-####` — and has to produce a different
 matching string for every one of potentially millions of rows, without ever
 repeating one, and without keeping a growing "already used" set in memory
@@ -254,17 +254,24 @@ and no collision check needed.
 ![Regex unranking diagram](images/regex-unranking.png)
 ([diagram source](images/regex-unranking.mmd))
 
-**Math:** Capacity is computed structurally from the pattern's parse tree:
+**Math:** Capacity is defined by a recurrence relation over the pattern's
+parse tree structure itself, each node's capacity built from its children's:
 
 $$\text{cap(concat)} = \prod_i \text{cap}(\text{sub}_i), \qquad \text{cap(alternate)} = \sum_i \text{cap}(\text{sub}_i), \qquad \text{cap(repeat}\{min,max\}) = \sum_{k=min}^{max} \text{cap(sub)}^k$$
+
+The repeat case is where an unmemoized version blows up: computing
+$\text{cap(sub)}^k$ for every $k$ needs $\text{cap(sub)}$ itself, and if
+`sub` is *also* a repeat node, that recomputation compounds multiplicatively
+at every nesting level. `deed` fixed this with a
+`map[*syntax.Regexp]int64` memo built once per pattern (see
+`docs/time-complexity-audit.md`).
 
 For `^ORD-[0-9]{4}$` = `Concat[Literal("ORD-"), Repeat([0-9], 4, 4)]`:
 $\text{cap(Literal)} = 1$, $\text{cap}([0\text{-}9]) = 10$,
 $\text{cap(Repeat\{4\})} = 10^4 = 10000$, total $= 1 \times 10000 = 10000$.
 
-The decode step mixed-radix-decodes the *scrambled* index (not the raw row
-index) against that capacity. Worked example, verified by running the real
-code:
+The decode step mixed-radix-decodes the *scrambled* index against that
+capacity. Worked example, verified by running the real code:
 
 ```
 EstimateRegexCapacity("^ORD-[0-9]{4}$") = 10000
@@ -274,7 +281,7 @@ Permute(9999, 10000)  = 6049   ->  UniqueRegex(9999, pattern)  = "ORD-6049"
 ```
 
 (Row 0 happens to always scramble to position 0 — a property of the shuffle
-in #2, not a special case in the regex code.)
+in #2, carried through unchanged by the regex code.)
 
 **Where:** `pkg/fake/fake.go` — `UniqueRegex`, `regexCapacity`, `decodeRegex`.
 
@@ -283,25 +290,25 @@ in #2, not a special case in the regex code.)
 
 ## 6. Mixed-radix base-52 encoding — unique strings without digits
 
-**Why `deed` needs this:** When a text column has no pattern configured,
+**Use-case:** When a text column has no pattern configured,
 `deed` still has to fill it with something that looks like a unique value
 per row, using only letters, for however many rows you ask for — without a
 lookup table tracking what's already been used.
 
-**The general problem:** Represent a number using an alphabet of letters
-instead of digits — the same idea as decimal using 0–9, just with a
-different, reversible "alphabet."
+**The general problem:** Represent a number using an alphabet of letters —
+the same idea as decimal using 0–9, just with a different, reversible
+"alphabet."
 
 **Example:** The row number is first scrambled with a small multiply-and-remainder
 step (the same shuffling idea as #2, done locally within the 52-letter
 space), then the scrambled number is decoded into letters the same way a
-car odometer turns a number into digits — except the "digits" are the 52
-letters of the alphabet instead of 0–9.
+car odometer turns a number into digits, with the "digits" drawn from the
+52 letters of the alphabet.
 
 **Math:** For an $n$-letter string, $M = 52^n$ (capped at $n=6$). The
 scramble step computes:
 
-$$A = \lfloor M/3 \rfloor \text{ (nudged odd, not a multiple of 13)}, \qquad C = \lfloor M/7 \rfloor \mathbin{|} 1$$
+$$A = \lfloor M/3 \rfloor \text{ (nudged odd and coprime to 13)}, \qquad C = \lfloor M/7 \rfloor \mathbin{|} 1$$
 
 $$\text{scrambled} = (\text{idx} \bmod M) \times A + C \pmod M$$
 
@@ -322,7 +329,7 @@ idx=1: scrambled = (1 * 901 + 387) mod 2704 = 1288 -> "Yo"
 
 ## 7. Dependency-graph walk — finding every table a seed needs first
 
-**Why `deed` needs this:** You might only ask `deed` to seed `orders`, but
+**Use-case:** You might only ask `deed` to seed `orders`, but
 `orders` has a foreign key to `users`, which has one to `countries`. `deed`
 has to discover and seed all of those parent tables first, in the right
 order, or the insert into `orders` fails outright with a foreign-key
@@ -344,6 +351,24 @@ other.
 This is the actual dependency chain from `README.md`'s own test run, for
 `proof_verifications`.
 
+**Math:** `GetDependencyTreeUI` is defined by a recurrence relation over the
+dependency graph:
+
+$$T(\text{table}) = \sum_{\text{parent} \,\in\, \text{direct\_parents(table)}} T(\text{parent}) + O(1)$$
+
+with $T(\text{table with no FK columns}) = O(1)$ as the base case. A
+diamond-shaped schema (two tables sharing a common ancestor through two
+different parents) specializes this to $T(d) = 2T(d-1) + O(1)$ — the same
+recurrence shape as naive, unmemoized recursive Fibonacci — which solves to
+$O(2^d)$ if every call re-walks its parents from scratch. Memoizing
+`(tree, Dependencies[table])` per table name is the standard fix for an
+unmemoized recurrence with overlapping subproblems: solve each one once,
+turning the total cost into $O(V+E)$.
+
+Verified by running the real code: a synthetic 30-layer double-diamond
+schema — which would need roughly $2^{30}$ calls unmemoized — now resolves
+and renders in under a second (see `docs/time-complexity-audit.md`).
+
 **Where:** `internal/resolver/resolve.go` — `GetDependencyTreeUI`.
 
 **Source:** R. Tarjan, [*Depth-First Search and Linear Graph Algorithms*](https://dl.acm.org/doi/10.1137/0201010),
@@ -351,7 +376,7 @@ SIAM Journal on Computing, 1972
 
 ## 8. Hash join (build/probe) — keeping two FK columns on the same row consistent
 
-**Why `deed` needs this:** `deed` resolves FK columns independently by
+**Use-case:** `deed` resolves FK columns independently by
 default: pick a random valid `warehouse_id`, separately pick a random valid
 `route_id`. Both are individually valid, but nothing guarantees they
 agree — a real `routes` row already references a specific `warehouses` row,
@@ -366,7 +391,8 @@ the row counts `deed` targets.
 needing to generate a new row that references both, pick values from each
 table that are actually consistent with that relationship — cheaply, for
 every row. The classic version of this is a database join; the twist here
-is needing an answer per generated row, not a one-time query result.
+is needing a fresh answer for every generated row, continuously, where a
+database join produces a single query result once.
 
 **Example:** Fetch every `(warehouse_id, route_id)` pair from `routes`
 *once*, up front, and group them by `warehouse_id` into an in-memory index.
@@ -379,10 +405,10 @@ because they both came from the same real row in `routes`.
 ([diagram source](images/correlated-fk.mmd))
 
 **Math:** Build phase groups $M$ rows from the bridging table (here,
-`routes`) by key — $O(M)$, once per correlated relationship, not once per
-row of the table being generated. Probe phase is two `HashCounter` shuffles
-per row — $O(1)$, same complexity class as every other FK column `deed`
-generates:
+`routes`) by key — $O(M)$, paid once per correlated relationship regardless
+of how many rows the table being generated has. Probe phase is two
+`HashCounter` shuffles per row — $O(1)$, same complexity class as every
+other FK column `deed` generates:
 
 $$\text{keyIdx} = \text{HashCounter}(c_1, 0, |\text{keys}| - 1), \qquad \text{keyVal} = \text{keys}[\text{keyIdx}]$$
 

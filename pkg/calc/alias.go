@@ -2,9 +2,8 @@ package calc
 
 // AliasTable implements Vose's alias method for weighted sampling in O(1)
 // per draw, after an O(k) one-time setup (k = number of weighted outcomes).
-// This keeps weighted-value generation on par with the existing O(1)
-// per-row cost of other column generators, instead of re-scanning weights
-// on every row.
+// This keeps weighted-value generation at the same O(1) per-row cost as
+// every other column generator, with the weight list scanned once up front.
 type AliasTable struct {
 	prob  []float64
 	alias []int
@@ -27,7 +26,7 @@ func NewAliasTable(weights []float64) *AliasTable {
 	}
 	if total <= 0 {
 		// Degenerate input (all-zero or negative weights): fall back to a
-		// uniform distribution rather than dividing by zero.
+		// uniform distribution to keep the division below safe.
 		for i := range weights {
 			weights[i] = 1
 		}
@@ -95,9 +94,8 @@ func (a *AliasTable) Sample(r float64) int {
 		i = n - 1
 	}
 
-	// Reuse the fractional remainder as the independent accept/reject draw
-	// instead of hashing a second value — keeps this a single-hash, O(1)
-	// operation per row.
+	// Reuse the fractional remainder as the independent accept/reject draw,
+	// keeping this a single-hash, O(1) operation per row.
 	frac := scaled - float64(i)
 	if frac < a.prob[i] {
 		return i

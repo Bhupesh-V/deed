@@ -4,7 +4,11 @@
 
 `Effortless targeted database seeding for query optimization & performance testing`
 
-[Key Features](#why) • [Ideal Workflow](#ideal-workflow) • [Configuration](#deed-config) • [Performance](#performance)
+[![License: AGPL v3](https://img.shields.io/github/license/Bhupesh-V/deed)](LICENSE)
+[![Go version](https://img.shields.io/github/go-mod/go-version/Bhupesh-V/deed)](go.mod)
+[![Go Report Card](https://goreportcard.com/badge/github.com/Bhupesh-V/deed)](https://goreportcard.com/report/github.com/Bhupesh-V/deed)
+
+[Key Features](#why) • [How deed Compares](#how-deed-compares) • [Ideal Workflow](#ideal-workflow) • [Configuration](#deed-config) • [Performance](#performance) • [Engineering](#engineering)
 
 
 
@@ -17,14 +21,28 @@ https://github.com/user-attachments/assets/2868301c-572b-4b92-82a9-5de7853e0002
 
 ## Why?
 
+* **Zero Prod Data Access:** `deed` reads your schema and generates data that never existed in a real customer record. It's synthetic from the first byte, so there's nothing to leak, review, or get compliance sign-off for.
 * **Optimizing at Scale:** Your app is growing and your database is pulling heavy weight. You need realistic volume to continuously benchmark and refine your **SQL queries** and **indexes**.
-* **Zero Prod Data Access:** You don't have access to production databases due to strict compliance, privacy, or security regulations.
 * **Realistic Load Testing:** You need a quick, painless way to generate massive datasets locally without spending days writing custom seed scripts.
+
+> [!IMPORTANT]
+> `deed` only ever talks to the database connection you give it. No telemetry. No account. No API key. Your schema and generated data stay on your own infrastructure.
 
 ## Why not?
 
 * You already have unrestricted access to a fully populated, compliant production database dump.
 * Your workflow relies entirely on strict double-validation of business logic at the UI/API layer for test data.
+
+## How deed Compares
+
+| | Hand-rolled scripts / Faker | Anonymized prod dump | SaaS synthetic-data generators | `deed` |
+| :--- | :---: | :---: | :---: | :---: |
+| Real data ever leaves your infra | — | Sometimes (export/dump) | Usually (schema + samples uploaded) | Never |
+| Foreign-key & relationship aware | Manual, per-script | Yes (it's real data) | Varies | Automatic, from your schema |
+| Weighted / realistic value distributions | Manual | Yes (it's real data) | Varies | Built-in |
+| Verified to scale (rows) | Depends on the script | Limited to what prod already has | Varies, often gated by pricing tier | 67M+ (see [Performance](#performance)) |
+| Keeps up as schema changes | You maintain it by hand | N/A | Vendor-side | Schema-driven, detected automatically |
+| Setup | Custom code, every project | Compliance review, every time | Account + API integration | Single CLI + a config file |
 
 
 ## 📦 Installation
@@ -161,9 +179,9 @@ Ingestion throughput is impacted by four core variables:
 
 | Target Dataset | Tables Ingested | Total Rows | Execution Time |
 | :--- | :---: | :---: | :---: |
-| **Complex Relational Tree** | 10 tables | **5.00M+** | **16.27s** |
-| **Single Table** | 1 table | **20.00M** | **60.08s** |
-| **Massive Flat Ingestion** | 1 table | **67.00M** | **~1.5m** |
+| **Complex Relational Tree** | 10 tables | **5.00M+** | **16.70s** |
+| **Single Table** | 1 table | **20.00M** | **58.58s** |
+| **Massive Flat Ingestion** | 1 table | **67.00M** | **63.34s** |
 
 <details>
 <summary><b>View Test Run Output</b></summary>
@@ -171,69 +189,76 @@ Ingestion throughput is impacted by four core variables:
 #### Test 1: 1M rows across 5 root tables (10 total resolved dependencies)
 
 ```bash
-Dependencies for 'proof_verifications'
- 
-🔗 proof_verifications
-╰── 🔗 delivery_proofs
-    ╰── 🔗 shipment_tracking_events
-        ╰── 🔗 shipments
-            ├── 🔗 orders
-            │   ╰── 🔗 users
-            ├── 🔗 shipping_carriers
-            ╰── 🔗 user_addresses
-                ├── 🔗 users
-                ╰── 🔗 countries
-                                    
-Dependencies for 'system_event_logs'                    
-                                    
-🔗 system_event_logs
-                        
+Dependencies for proof_verifications
+
+proof_verifications
+╰─(M:1)─▶ delivery_proofs
+          ╰─(1:1)─▶ shipment_tracking_events
+                    ╰─(M:1)─▶ shipments
+                              ├─(M:1)─▶ orders
+                              │         ╰─(M:1)─▶ users
+                              ├─(M:1)─▶ shipping_carriers
+                              ╰─(M:1)─▶ user_addresses
+                                        ├─(M:1)─▶ users (see above)
+                                        ╰─(M:1)─▶ countries
+
+Dependencies for system_event_logs
+
+system_event_logs
+
 Seeding Data (10 tables)
-                                  
- countries                     50 / 50      [━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━] 100 %       500000 rows/s  ✔ Done
- users                        200 / 200     [━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━] 100 %        2.00M rows/s  ✔ Done
- orders                       300 / 300     [━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━] 100 %        3.00M rows/s  ✔ Done
- system_event_logs        1000000 / 1000000 [━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━] 100 %       422353 rows/s  ✔ Done
- shipping_carriers        1000000 / 1000000 [━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━] 100 %       306030 rows/s  ✔ Done
- user_addresses           1000000 / 1000000 [━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━] 100 %       248877 rows/s  ✔ Done
- shipments                    100 / 100     [━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━] 100 %        1.00M rows/s  ✔ Done
- shipment_tracking_events 1000000 / 1000000 [━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━] 100 %       392016 rows/s  ✔ Done
- delivery_proofs          1000000 / 1000000 [━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━] 100 %       190499 rows/s  ✔ Done
- proof_verifications          100 / 100     [━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━] 100 %        1.00M rows/s  ✔ Done
-                                                           
-✨ Ingestion complete across all tables. Took 16.27 seconds
-                                                           
+
+ countries                     50 / 50      [━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━] 100 %       500000 rows/s  DONE
+ users                        200 / 200     [━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━] 100 %        2.00M rows/s  DONE
+ orders                       300 / 300     [━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━] 100 %        3.00M rows/s  DONE
+ system_event_logs        1000000 / 1000000 [━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━] 100 %       417960 rows/s  DONE
+ shipping_carriers        1000000 / 1000000 [━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━] 100 %       318200 rows/s  DONE
+ user_addresses           1000000 / 1000000 [━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━] 100 %       246854 rows/s  DONE
+ shipments                    100 / 100     [━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━] 100 %        1.00M rows/s  DONE
+ shipment_tracking_events 1000000 / 1000000 [━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━] 100 %       290678 rows/s  DONE
+ delivery_proofs          1000000 / 1000000 [━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━] 100 %       229975 rows/s  DONE
+ proof_verifications          100 / 100     [━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━] 100 %        1.00M rows/s  DONE
+
+✨ Ingestion complete across all tables. Took 16.70 seconds
+
 ```
 
 #### Test 2: 20 Million rows in 1 table
 
 ```bash
-                                    
-Dependencies for 'system_event_logs'
-                        
-🔗 system_event_logs
+Dependencies for system_event_logs
+
+system_event_logs
 
 Seeding Data (1 tables)
-                               
- system_event_logs        20000000 / 20000000 [━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━] 100 %       357122 rows/s  ✔ Done
-                                                           
-✨ Ingestion complete across all tables. Took 60.08 seconds
+
+ system_event_logs        20000000 / 20000000 [━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━] 100 %       341407 rows/s  DONE
+
+✨ Ingestion complete across all tables. Took 58.58 seconds
 
 ```
 
 #### Test 3: 67 Million rows in 1 table
 
 ```bash
-Dependencies for 'warehouse_shelf_grid'
-                                       
-🔗 warehouse_shelf_grid
-                       
+Dependencies for warehouse_shelf_grid
+
+warehouse_shelf_grid
+
 Seeding Data (1 tables)
-                       
- warehouse_shelf_grid     67000000 / 67000000 [━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━] 100 %       880227 rows/s  ✔ Done
-                                                           
-✨ Ingestion complete across all tables. Took 99.01 seconds
+
+ warehouse_shelf_grid     67000000 / 67000000 [━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━] 100 %      1057784 rows/s  DONE
+
+✨ Ingestion complete across all tables. Took 63.34 seconds
 
 ```
 
 </details>
+
+## Engineering
+
+Every generation path in `deed` — deterministic UUIDs, collision-free unique values, weighted distributions, FK-correlated columns — is built on a named algorithm, analyzed for its actual time complexity, and checked against real measured data:
+
+* [**Algorithms**](docs/algorithms.md) — every non-trivial algorithm `deed` uses, explained from first principles, with worked examples and citations (Feistel ciphers, combinatorial unranking, hash joins, Vose's alias method, and more).
+* [**Design**](docs/design.md) — the high/low-level design: components, data flow, and the sequence of what happens on `deed seed`.
+* [**Time Complexity Audit**](docs/time-complexity-audit.md) — a method-by-method complexity audit of the codebase, the overall $\Theta(N\cdot C)$ bound derived from it, and real measured data checked against that bound.

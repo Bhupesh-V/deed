@@ -198,18 +198,22 @@ func (d *Deed) Start(ctx context.Context) error {
 				bar.IncrBy(n)
 			}
 
-			_, err = d.db.Ingest(ctx, table, colNames, stream, onProgress)
+			insertedCount, err := d.db.Ingest(ctx, table, colNames, stream, onProgress)
 			if err != nil {
 				return fmt.Errorf("ingest failed for %s: %w", table, err)
 			}
 
 			if entity.PK() != nil {
-				lb, up, err := d.db.GetBounds(ctx, table, entity.PK().Name)
-				if err != nil {
-					return fmt.Errorf("get bounds failed for %s: %w", table, err)
+				// Bounds assume a freshly-seeded, 1-based contiguous PK range
+				// (deed only ever ingests into tables it just populated), so
+				// they're derivable directly from the row count Ingest
+				// already returned — no need for a second full-table-scan
+				// COUNT(*) query (see docs/time-complexity-audit.md).
+				lb := 0
+				if insertedCount > 0 {
+					lb = 1
 				}
-
-				bounds.Store(table, &models.Bound{Lower: lb, Upper: up})
+				bounds.Store(table, &models.Bound{Lower: lb, Upper: int(insertedCount)})
 			}
 
 			// Shift completed bar to top based on completion sequence

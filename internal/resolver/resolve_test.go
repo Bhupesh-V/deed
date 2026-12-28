@@ -180,3 +180,50 @@ func TestGetRequiredTables_IncludesLookupsAndTheirDependencies(t *testing.T) {
 		}
 	}
 }
+
+// TestGetDependencyTreeUI_MemoizationAvoidsExponentialBlowup builds a
+// layered-diamond schema where, without memoization, the number of
+// recursive calls doubles at every layer (t_i depends on a_i and b_i, both
+// of which depend on the same t_{i-1} — classic overlapping subproblems,
+// same shape as naive recursive Fibonacci). With 30 layers that's roughly
+// 2^30 unmemoized calls — this test only has ~91 tables total, so it only
+// finishes instantly if each table is actually resolved once.
+func TestGetDependencyTreeUI_MemoizationAvoidsExponentialBlowup(t *testing.T) {
+	const layers = 30
+
+	entities := map[string]*models.Entity{
+		"t0": {Name: "t0", Columns: []models.Column{{Name: "id", IsPrimaryKey: true}}},
+	}
+	for i := 1; i <= layers; i++ {
+		prev := fmt.Sprintf("t%d", i-1)
+		a, b, t := fmt.Sprintf("a%d", i), fmt.Sprintf("b%d", i), fmt.Sprintf("t%d", i)
+
+		entities[a] = &models.Entity{Name: a, Columns: []models.Column{{Name: "id", IsPrimaryKey: true}, fkCol("parent_id", prev)}}
+		entities[b] = &models.Entity{Name: b, Columns: []models.Column{{Name: "id", IsPrimaryKey: true}, fkCol("parent_id", prev)}}
+		entities[t] = &models.Entity{Name: t, Columns: []models.Column{
+			{Name: "id", IsPrimaryKey: true},
+			fkCol("a_id", a),
+			fkCol("b_id", b),
+		}}
+	}
+
+	done := make(chan struct{})
+	go func() {
+		r := New()
+		root := fmt.Sprintf("t%d", layers)
+		tree := r.GetDependencyTreeUI(root, entities, nil)
+		_ = fmt.Sprint(tree) // also exercise rendering, not just Dependencies population
+
+		deps := r.Dependencies[root]
+		if _, ok := deps["t0"]; !ok {
+			t.Errorf("Dependencies[%s] = %v, want it to include t0 (transitively, through every layer)", root, deps)
+		}
+		close(done)
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("GetDependencyTreeUI did not return within 5s on a 30-layer diamond — memoization appears to not be working (would need ~2^30 calls unmemoized)")
+	}
+}

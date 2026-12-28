@@ -23,6 +23,14 @@ type Feeder struct {
 	input     *models.Input
 	entities  map[string]*models.Entity
 	batchSize int
+
+	// rowCountCache memoizes GetRowCount per table. Prepare (and so
+	// GetRowCount) runs concurrently, one goroutine per table, so this needs
+	// to be a sync.Map for concurrent-safe access — see
+	// docs/time-complexity-audit.md for why memoizing this matters
+	// (validateSchema and AutoCappedCounts both call it per table, each
+	// re-walking the same FK chain without this).
+	rowCountCache sync.Map
 }
 
 func New(db database.Database, config *config.Config, input *models.Input, entities map[string]*models.Entity, tablesToIngest []string) (*Feeder, error) {
@@ -93,8 +101,8 @@ func (s *Feeder) validateSchema(tablesToIngest []string) error {
 			}
 
 			// Plain FK columns are resolved against the parent table's row
-			// range at generation time (see stream.generate), not generated
-			// from their own type's cardinality, so they're exempt from the
+			// range at generation time (see stream.generate), independent of
+			// their own type's cardinality, so they're exempt from the
 			// checks below.
 			if isFK {
 				continue
@@ -111,9 +119,9 @@ func (s *Feeder) validateSchema(tablesToIngest []string) error {
 
 			if colRule, ok := tr.Columns[col.Name]; ok && colRule.Pattern != "" {
 				// A configured pattern overrides the type-based generator
-				// (see stream.generate), so its own reachable value space —
-				// not the column's declared length — is what actually
-				// governs collision risk here.
+				// (see stream.generate), so its own reachable value space
+				// is what actually governs collision risk here, regardless
+				// of the column's declared length.
 				size, err := fake.EstimateRegexCapacity(colRule.Pattern)
 				if err != nil {
 					errs = append(errs, fmt.Errorf("[%s] column [%s] has an invalid pattern %q: %w", e.Name, col.Name, colRule.Pattern, err))
@@ -161,9 +169,9 @@ func (s *Feeder) validateSchema(tablesToIngest []string) error {
 
 // useDBDefault reports whether a not-null boolean column with a schema
 // default should be left out of the insert entirely, letting the database
-// apply its own default instead of deed generating a value for it. This only
-// kicks in when the user hasn't configured any true/false split for the
-// column — otherwise their config takes precedence.
+// apply its own default in deed's place. This only kicks in when the user
+// hasn't configured any true/false split for the column — otherwise their
+// config takes precedence.
 func useDBDefault(col models.Column, tr *config.TableRule) bool {
 	if col.Default == nil || col.Nullable {
 		return false
@@ -235,8 +243,8 @@ func (f *Feeder) Prepare(
 
 // resolveCorrelatedGroups builds a one-time correlation index for every
 // CorrelatedFKGroup detected on entity, fetching each bridge table's data
-// once via db.GetColumnPairs rather than per row — see
-// resolver.FindCorrelatedFKGroups and docs/algorithms.md.
+// once via db.GetColumnPairs up front — see resolver.FindCorrelatedFKGroups
+// and docs/algorithms.md.
 func (f *Feeder) resolveCorrelatedGroups(ctx context.Context, entity *models.Entity, entities map[string]*models.Entity) ([]stream.CorrelatedGroup, error) {
 	detected := resolver.FindCorrelatedFKGroups(entity, entities)
 	if len(detected) == 0 {
@@ -281,11 +289,16 @@ func (f *Feeder) resolveCorrelatedGroups(ctx context.Context, entity *models.Ent
 // profile table keyed 1:1 to users) can't default to more rows than its
 // parent actually has.
 func (f *Feeder) GetRowCount(table string) int64 {
+	if cached, ok := f.rowCountCache.Load(table); ok {
+		return cached.(int64)
+	}
+
 	entity, ok := f.entities[table]
 	if !ok {
 		return f.input.Count
 	}
 	if tableCfg, ok := f.config.Rules.Tables[entity.Name]; ok && tableCfg.Count > 0 {
+		f.rowCountCache.Store(table, tableCfg.Count)
 		return tableCfg.Count
 	}
 
@@ -301,6 +314,7 @@ func (f *Feeder) GetRowCount(table string) int64 {
 		}
 	}
 
+	f.rowCountCache.Store(table, count)
 	return count
 }
 

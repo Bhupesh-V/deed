@@ -51,22 +51,22 @@ type Stream struct {
 	baseTime     time.Time
 	colKeys      []string
 
-	// Precomputed once per column (not per row) so weighted generation stays
-	// O(1) per row instead of re-scanning weights on every call to generate.
+	// Precomputed once per column, up front, so weighted generation stays
+	// O(1) per row with the weight list scanned only once overall.
 	aliasTables  []*calc.AliasTable
 	weightValues [][]string
 
-	// Precomputed once per correlated FK relationship (not per row) — see
+	// Precomputed once per correlated FK relationship, up front — see
 	// buildCorrelatedGroups and docs/algorithms.md for the hash-join
 	// build/probe this implements.
 	correlatedGroups []*resolvedCorrelatedGroup
 }
 
 // CorrelatedGroup is a prebuilt correlation index pairing two FK columns
-// that should be generated together rather than independently, because
-// their parent tables are themselves linked by a foreign key (see
+// that should be generated together as a unit, because their parent tables
+// are themselves linked by a foreign key (see
 // resolver.FindCorrelatedFKGroups). Built once per correlated relationship
-// by the feeder, not per row.
+// by the feeder, up front.
 type CorrelatedGroup struct {
 	KeyColumn        string
 	CorrelatedColumn string
@@ -91,14 +91,13 @@ type resolvedCorrelatedGroup struct {
 	keyCounter atomic.Int64
 
 	// One counter per distinctKeys entry, incremented only when that key is
-	// picked — NOT a single shared counter. A shared counter advancing once
-	// per row would move in lockstep with keyCounter, and since
-	// calc.Permute's shuffle is periodic in its modulus, a bucket whose size
-	// evenly divides that period would always land on the same index for a
-	// given key (verified empirically: a 20-key/~5-per-bucket setup picked
-	// exactly 1 of 5 routes per warehouse, every time). Per-key counters
-	// advance at that key's own natural cadence instead, breaking the
-	// alignment.
+	// picked, so each key's counter advances at its own natural cadence. A
+	// single shared counter advancing once per row would move in lockstep
+	// with keyCounter, and since calc.Permute's shuffle is periodic in its
+	// modulus, a bucket whose size evenly divides that period would always
+	// land on the same index for a given key (verified empirically: a
+	// 20-key/~5-per-bucket setup picked exactly 1 of 5 routes per warehouse,
+	// every time). Per-key counters break that alignment.
 	bucketCounters []atomic.Int64
 }
 
@@ -148,9 +147,9 @@ func New(
 	return st
 }
 
-// buildAliasTables precomputes one calc.AliasTable per weighted column, once
-// per column rather than once per row — the per-row Sample call is then O(1)
-// regardless of how many weighted values a column has.
+// buildAliasTables precomputes one calc.AliasTable per weighted column, up
+// front — the per-row Sample call is then O(1) regardless of how many
+// weighted values a column has.
 func buildAliasTables(cfg *config.Config, entity *models.Entity, targetCols []models.Column) ([]*calc.AliasTable, [][]string) {
 	aliasTables := make([]*calc.AliasTable, len(targetCols))
 	weightValues := make([][]string, len(targetCols))
@@ -185,9 +184,9 @@ func buildAliasTables(cfg *config.Config, entity *models.Entity, targetCols []mo
 }
 
 // buildCorrelatedGroups resolves each CorrelatedGroup's column names into
-// indices into targetCols, once per Stream rather than once per row — see
-// CorrelatedGroup and docs/algorithms.md for why these columns are
-// generated together instead of independently.
+// indices into targetCols, once per Stream — see CorrelatedGroup and
+// docs/algorithms.md for why these columns are generated together as a
+// unit.
 func buildCorrelatedGroups(cfg *config.Config, entity *models.Entity, targetCols []models.Column, colKeys []string, groups []CorrelatedGroup) []*resolvedCorrelatedGroup {
 	if len(groups) == 0 {
 		return nil
@@ -235,11 +234,10 @@ func buildCorrelatedGroups(cfg *config.Config, entity *models.Entity, targetCols
 }
 
 // resolveCorrelatedGroups fills in both columns of every correlated group
-// for this row, picking a real (key, correlated) pair from the prebuilt
-// index instead of resolving each column independently — see
-// docs/algorithms.md for the hash-join build/probe this implements. Returns
-// the column indices it resolved so the caller can skip them in the normal
-// per-column loop.
+// for this row, picking a real (key, correlated) pair directly from the
+// prebuilt index — see docs/algorithms.md for the hash-join build/probe
+// this implements. Returns the column indices it resolved so the caller can
+// skip them in the normal per-column loop.
 func (st *Stream) resolveCorrelatedGroups(row []any, rowIndex int64) map[int]bool {
 	if len(st.correlatedGroups) == 0 {
 		return nil
@@ -416,9 +414,9 @@ func (st *Stream) generate(cIdx int, col models.Column, rowIndex int64) any {
 
 	if parentTable, ok := col.FK(); ok {
 		if parentTable == st.entity.Name {
-			// Self-referencing FKs aren't resolved (planned, not yet supported) — the
-			// column's own table's bounds aren't populated until after this table finishes
-			// ingesting, so resolving it here would use bogus zero bounds. Leave it NULL
+			// Self-referencing FKs are a planned feature, still unsupported — the
+			// column's own table's bounds only become populated after this table
+			// finishes ingesting, so resolving it here would use bogus zero bounds. Leave it NULL
 			if !col.Nullable {
 				errVal := fmt.Errorf("column %s.%s is a NOT NULL self-referencing FK, which isn't supported yet", st.entity.Name, col.Name)
 				if st.err.CompareAndSwap(nil, &errVal) {

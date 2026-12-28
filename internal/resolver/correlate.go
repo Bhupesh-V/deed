@@ -3,13 +3,12 @@ package resolver
 import "deed/internal/models"
 
 // CorrelatedFKGroup describes two FK columns on the same entity that should
-// be resolved together instead of independently, because one column's
-// parent table itself has a foreign key pointing at the other column's
-// parent table (e.g. a `routes` row already references a specific
-// `warehouses` row, so a shipment's `warehouse_id` and `route_id` should
-// agree with that same real relationship rather than being picked
-// independently). See docs/algorithms.md for the hash-join technique used
-// to resolve these together.
+// be resolved together as a unit, because one column's parent table itself
+// has a foreign key pointing at the other column's parent table (e.g. a
+// `routes` row already references a specific `warehouses` row, so a
+// shipment's `warehouse_id` and `route_id` should agree with that same real
+// relationship). See docs/algorithms.md for the hash-join technique used to
+// resolve these together.
 type CorrelatedFKGroup struct {
 	KeyColumn        string // e.g. "warehouse_id" — the independent side
 	KeyParent        string // e.g. "warehouses"
@@ -20,7 +19,7 @@ type CorrelatedFKGroup struct {
 
 // FindCorrelatedFKGroups finds pairs of FK columns on entity whose parent
 // tables are themselves linked by a foreign key, so the pair should be
-// generated together rather than independently. Limited to parents with
+// generated together as a unit. Limited to parents with
 // ordered (integer) primary keys; other shapes fall back to independent
 // generation. Each column participates in at most one group — if a column
 // could ambiguously bridge in more than one way, the first found wins and

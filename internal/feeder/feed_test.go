@@ -23,9 +23,6 @@ func (f *fakeDB) GetEntities(ctx context.Context) ([]models.Entity, error) { ret
 func (f *fakeDB) Ingest(ctx context.Context, entity string, columns []string, s stream.RowStream, onProgress func(int)) (int64, error) {
 	return 0, nil
 }
-func (f *fakeDB) GetBounds(ctx context.Context, tableName, colName string) (int, int, error) {
-	return 0, 0, nil
-}
 func (f *fakeDB) GetColumnPairs(ctx context.Context, table, keyCol, pkCol string) (map[int64][]int64, error) {
 	if f.columnPairsErr != nil {
 		return nil, f.columnPairsErr
@@ -76,6 +73,25 @@ func TestGetRowCount(t *testing.T) {
 		f := newFeeder(t, entities, cfg, 100, nil)
 		if got := f.GetRowCount("users"); got != 5 {
 			t.Errorf("GetRowCount = %d, want 5 (explicit override)", got)
+		}
+	})
+
+	t.Run("result is memoized, not recomputed on later calls", func(t *testing.T) {
+		entities := map[string]*models.Entity{"users": {Name: "users"}}
+		cfg := &config.Config{Rules: config.FileConfig{Tables: map[string]config.TableRule{"users": {Count: 10}}}}
+		f := newFeeder(t, entities, cfg, 100, nil)
+
+		first := f.GetRowCount("users")
+		if first != 10 {
+			t.Fatalf("GetRowCount = %d, want 10", first)
+		}
+
+		// Mutate the config after the first call: if GetRowCount recomputed
+		// from scratch, this would now return 999 instead of the original 10.
+		cfg.Rules.Tables["users"] = config.TableRule{Count: 999}
+
+		if second := f.GetRowCount("users"); second != first {
+			t.Errorf("GetRowCount changed from %d to %d after a later config mutation — not memoized", first, second)
 		}
 	})
 

@@ -381,35 +381,6 @@ func (p *postgres) Ingest(
 	return totalInserted, nil
 }
 
-func (p *postgres) GetBounds(ctx context.Context, tableName string, colName string) (int, int, error) {
-	table := pgx.Identifier{tableName}.Sanitize()
-	// col := pgx.Identifier{colName}.Sanitize()
-
-	// query := fmt.Sprintf(`
-	// 	SELECT
-	// 		COALESCE(MIN(seq), 0),
-	// 		COALESCE(MAX(seq), 0)
-	// 	FROM (
-	// 		SELECT (row_number() OVER (ORDER BY %s)) AS seq
-	// 		FROM %s
-	// 	) sub
-	// `, col, table)
-	query := fmt.Sprintf(`
-	    SELECT
-	        CASE WHEN COUNT(*) = 0 THEN 0 ELSE 1 END,
-	        COUNT(*)
-	    FROM %s
-	`, table)
-
-	var minVal, maxVal int
-	err := p.pg.QueryRow(ctx, query).Scan(&minVal, &maxVal)
-	if err != nil {
-		return 0, 0, fmt.Errorf("failed to get bounds for %s.%s: %w", tableName, colName, err)
-	}
-
-	return minVal, maxVal, nil
-}
-
 func (p *postgres) GetColumnPairs(ctx context.Context, table, keyCol, pkCol string) (map[int64][]int64, error) {
 	tbl := pgx.Identifier{table}.Sanitize()
 	key := pgx.Identifier{keyCol}.Sanitize()

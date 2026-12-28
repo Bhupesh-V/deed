@@ -149,12 +149,12 @@ func DeterministicRatio(rowIndex int64, colKey string) float32 {
 	// Multiply by the FNV prime a second time to fully scramble the row index bits.
 	h *= 1099511628211
 
-	// A single FNV multiply doesn't fully avalanche: for sequential rowIndex
+	// A single FNV multiply only partially avalanches: for sequential rowIndex
 	// values sharing the same colKey, the lower 24 bits we extract below end up
-	// clumped into a narrow sub-range of [0,1) instead of spreading uniformly
-	// (verified empirically — consecutive indexes landed in only ~6 of 10 decile
-	// buckets). This is murmur3's fmix64 finalizer: three xor-shift/multiply
-	// rounds that spread entropy across the full 64 bits before truncating.
+	// clumped into a narrow sub-range of [0,1) (verified empirically —
+	// consecutive indexes landed in only ~6 of 10 decile buckets). This is
+	// murmur3's fmix64 finalizer: three xor-shift/multiply rounds that spread
+	// entropy across the full 64 bits before truncating.
 	h ^= h >> 33
 	h *= 0xff51afd7ed558ccd
 	h ^= h >> 33

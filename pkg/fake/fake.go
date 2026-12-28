@@ -20,6 +20,43 @@ const alphabet = upperStr + lowerStr // Length is 52
 
 type Fake struct {
 	c sync.Map
+
+	// patternCache memoizes compiled patterns (parsed AST + per-node
+	// capacity) keyed by the pattern string, so Regex/UniqueRegex stop
+	// re-parsing and re-computing capacity on every row — see
+	// docs/time-complexity-audit.md.
+	patternCache sync.Map
+}
+
+// compiledPattern caches a parsed pattern's AST plus every subtree's
+// capacity, computed once per distinct pattern string and reused on every
+// subsequent call — across every row (Regex), and across UniqueRegex's
+// decode path, which revisits the same repeated sub-pattern once per
+// expanded copy.
+type compiledPattern struct {
+	re   *syntax.Regexp
+	memo map[*syntax.Regexp]int64
+}
+
+// compile returns pattern's cached compiledPattern, building and storing it
+// on first use. Safe for concurrent callers: the capacity memo is fully
+// populated before being published via LoadOrStore, so every read after
+// that is a plain map read with no concurrent writes.
+func (f *Fake) compile(pattern string) (*compiledPattern, error) {
+	if cached, ok := f.patternCache.Load(pattern); ok {
+		return cached.(*compiledPattern), nil
+	}
+
+	re, err := syntax.Parse(pattern, syntax.Perl)
+	if err != nil {
+		return nil, err
+	}
+
+	cp := &compiledPattern{re: re, memo: make(map[*syntax.Regexp]int64)}
+	regexCapacity(re, cp.memo) // eagerly fills the memo for the whole tree
+
+	actual, _ := f.patternCache.LoadOrStore(pattern, cp)
+	return actual.(*compiledPattern), nil
 }
 
 func New() *Fake {
@@ -74,8 +111,8 @@ func (f *Fake) generateLetterN(idx int64, n uint) (string, error) {
 	if A%2 == 0 {
 		A++
 	}
-	// Ensures A is not a multiple of 13.
-	// If A were divisible by 13, it would share a factor of 13 with 52. Adding 2 moves A off the multiple of 13 while keeping it odd (so it stays not divisible by 2).
+	// Ensures A is coprime to 13.
+	// If A were divisible by 13, it would share a factor of 13 with 52. Adding 2 — itself even — shifts A clear of that multiple while preserving its oddness.
 	if A%13 == 0 {
 		A += 2
 	}
@@ -150,7 +187,7 @@ func (f *Fake) Float(idx int64, precision, scale int) float64 {
 // idx so it's deterministic, but with no uniqueness guarantee — repeated
 // idx values will produce the same output. Use this for non-UNIQUE columns;
 func (f *Fake) Regex(idx int64, pattern string) (string, error) {
-	re, err := syntax.Parse(pattern, syntax.Perl)
+	cp, err := f.compile(pattern)
 	if err != nil {
 		return "", err
 	}
@@ -158,7 +195,7 @@ func (f *Fake) Regex(idx int64, pattern string) (string, error) {
 	rng := rand.New(rand.NewSource(idx))
 
 	var sb strings.Builder
-	f.buildRegexString(&sb, re, rng)
+	f.buildRegexString(&sb, cp.re, rng)
 	return sb.String(), nil
 }
 
@@ -231,16 +268,16 @@ func (f *Fake) buildRegexString(sb *strings.Builder, re *syntax.Regexp, rng *ran
 // UniqueRegex generates a string matching pattern for row idx, guaranteed
 // COLLISION-FREE: every idx in [0, EstimateRegexCapacity(pattern)) maps to a distinct output.
 func (f *Fake) UniqueRegex(idx int64, pattern string) (string, error) {
-	re, err := syntax.Parse(pattern, syntax.Perl)
+	cp, err := f.compile(pattern)
 	if err != nil {
 		return "", err
 	}
 
-	capacity := max(regexCapacity(re), 1)
+	capacity := max(regexCapacity(cp.re, cp.memo), 1)
 	scrambled := calc.Permute(idx, capacity)
 
 	var sb strings.Builder
-	decodeRegex(&sb, re, scrambled)
+	decodeRegex(&sb, cp.re, scrambled, cp.memo)
 	return sb.String(), nil
 }
 
@@ -253,7 +290,7 @@ func EstimateRegexCapacity(pattern string) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	return regexCapacity(re), nil
+	return regexCapacity(re, make(map[*syntax.Regexp]int64)), nil
 }
 
 // Default bounds for regex generation to keep synthetic data within practical database limits.
@@ -267,11 +304,11 @@ const (
 	// capacityCeiling bounds every intermediate capacity computation well
 	// under math.MaxInt64, leaving headroom so combining two already-clamped
 	// values (multiply or add) can never itself overflow int64. Deliberately
-	// NOT math.MaxInt64/4 or any other multiple of calc.LargePrime: when
-	// capacity clamps to exactly that value, calc.Permute(idx, capacity)
-	// degenerates to (idx*LargePrime) mod LargePrime, which is 0 for every
-	// idx — collapsing every row to the same output instead of scrambling
-	// them apart.
+	// chosen clear of math.MaxInt64/4 and every other multiple of
+	// calc.LargePrime: when capacity clamps to exactly that value,
+	// calc.Permute(idx, capacity) degenerates to (idx*LargePrime) mod
+	// LargePrime, which is 0 for every idx — collapsing every row to the
+	// same output and defeating the scrambling this function exists for.
 	capacityCeiling int64 = 1_000_000_000_000_000_000
 )
 
@@ -314,62 +351,70 @@ func repeatBounds(minR, maxR int) (int, int) {
 
 // regexCapacity computes the exact number of distinct strings reachable from
 // re, honoring the same repetition caps buildRegexString/decodeRegex use.
-func regexCapacity(re *syntax.Regexp) int64 {
+// memo caches each node's result by pointer identity so a pattern's full
+// capacity tree is computed once total and reused on every recursive
+// visit — critical for decodeRegex, which revisits the same repeated
+// sub-pattern once per expanded copy (see docs/time-complexity-audit.md).
+// Pass a fresh map for a one-off call.
+func regexCapacity(re *syntax.Regexp, memo map[*syntax.Regexp]int64) int64 {
+	if c, ok := memo[re]; ok {
+		return c
+	}
+
+	var total int64
 	switch re.Op {
 	case syntax.OpLiteral:
-		return 1
+		total = 1
 
 	case syntax.OpConcat:
-		total := int64(1)
+		total = 1
 		for _, sub := range re.Sub {
-			total = safeMul(total, regexCapacity(sub))
+			total = safeMul(total, regexCapacity(sub, memo))
 		}
-		return total
 
 	case syntax.OpAlternate:
-		total := int64(0)
 		for _, sub := range re.Sub {
-			total = safeAdd(total, regexCapacity(sub))
+			total = safeAdd(total, regexCapacity(sub, memo))
 		}
-		return total
 
 	case syntax.OpCharClass:
-		var total int64
 		for i := 0; i < len(re.Rune); i += 2 {
 			total += int64(re.Rune[i+1] - re.Rune[i] + 1)
 		}
-		return total
 
 	case syntax.OpStar:
 		minR, maxR := repeatBounds(0, maxStarRepetitions-1)
-		return repeatCapacity(re.Sub[0], minR, maxR)
+		total = repeatCapacity(re.Sub[0], minR, maxR, memo)
 
 	case syntax.OpPlus:
 		minR, maxR := repeatBounds(1, maxPlusExtraCount)
-		return repeatCapacity(re.Sub[0], minR, maxR)
+		total = repeatCapacity(re.Sub[0], minR, maxR, memo)
 
 	case syntax.OpQuest:
-		return safeAdd(1, regexCapacity(re.Sub[0]))
+		total = safeAdd(1, regexCapacity(re.Sub[0], memo))
 
 	case syntax.OpRepeat:
 		minR, maxR := repeatBounds(re.Min, re.Max)
-		return repeatCapacity(re.Sub[0], minR, maxR)
+		total = repeatCapacity(re.Sub[0], minR, maxR, memo)
 
 	case syntax.OpCapture:
-		return regexCapacity(re.Sub[0])
+		total = regexCapacity(re.Sub[0], memo)
 
 	case syntax.OpAnyChar, syntax.OpAnyCharNotNL:
-		return int64(len(defaultAnyCharAlphabet))
+		total = int64(len(defaultAnyCharAlphabet))
 
 	default:
-		return 1
+		total = 1
 	}
+
+	memo[re] = total
+	return total
 }
 
 // repeatCapacity sums the capacity of every reachable repetition count k in
 // [minR,maxR] — each k produces a different-length (hence disjoint) output.
-func repeatCapacity(sub *syntax.Regexp, minR, maxR int) int64 {
-	subCap := regexCapacity(sub)
+func repeatCapacity(sub *syntax.Regexp, minR, maxR int, memo map[*syntax.Regexp]int64) int64 {
+	subCap := regexCapacity(sub, memo)
 	total := int64(0)
 	for k := minR; k <= maxR; k++ {
 		total = safeAdd(total, safePow(subCap, k))
@@ -380,20 +425,20 @@ func repeatCapacity(sub *syntax.Regexp, minR, maxR int) int64 {
 // decodeRegex "unranks" index (0 <= index < regexCapacity(re)) into its
 // corresponding string, mirroring regexCapacity's structure exactly so the
 // two stay in lockstep.
-func decodeRegex(sb *strings.Builder, re *syntax.Regexp, index int64) {
+func decodeRegex(sb *strings.Builder, re *syntax.Regexp, index int64, memo map[*syntax.Regexp]int64) {
 	switch re.Op {
 	case syntax.OpLiteral:
 		sb.WriteString(string(re.Rune))
 
 	case syntax.OpConcat:
-		decodeConcat(sb, re.Sub, index)
+		decodeConcat(sb, re.Sub, index, memo)
 
 	case syntax.OpAlternate:
 		remaining := index
 		for _, sub := range re.Sub {
-			c := regexCapacity(sub)
+			c := regexCapacity(sub, memo)
 			if remaining < c {
-				decodeRegex(sb, sub, remaining)
+				decodeRegex(sb, sub, remaining, memo)
 				return
 			}
 			remaining -= c
@@ -412,24 +457,24 @@ func decodeRegex(sb *strings.Builder, re *syntax.Regexp, index int64) {
 
 	case syntax.OpStar:
 		minR, maxR := repeatBounds(0, maxStarRepetitions-1)
-		decodeRepeat(sb, re.Sub[0], index, minR, maxR)
+		decodeRepeat(sb, re.Sub[0], index, minR, maxR, memo)
 
 	case syntax.OpPlus:
 		minR, maxR := repeatBounds(1, maxPlusExtraCount)
-		decodeRepeat(sb, re.Sub[0], index, minR, maxR)
+		decodeRepeat(sb, re.Sub[0], index, minR, maxR, memo)
 
 	case syntax.OpQuest:
 		if index == 0 {
 			return
 		}
-		decodeRegex(sb, re.Sub[0], index-1)
+		decodeRegex(sb, re.Sub[0], index-1, memo)
 
 	case syntax.OpRepeat:
 		minR, maxR := repeatBounds(re.Min, re.Max)
-		decodeRepeat(sb, re.Sub[0], index, minR, maxR)
+		decodeRepeat(sb, re.Sub[0], index, minR, maxR, memo)
 
 	case syntax.OpCapture:
-		decodeRegex(sb, re.Sub[0], index)
+		decodeRegex(sb, re.Sub[0], index, memo)
 
 	case syntax.OpAnyChar, syntax.OpAnyCharNotNL:
 		sb.WriteByte(defaultAnyCharAlphabet[int(index)%len(defaultAnyCharAlphabet)])
@@ -438,11 +483,11 @@ func decodeRegex(sb *strings.Builder, re *syntax.Regexp, index int64) {
 
 // decodeConcat mixed-radix decodes index across subs, last sub varying
 // fastest — the inverse of the product accumulation in regexCapacity.
-func decodeConcat(sb *strings.Builder, subs []*syntax.Regexp, index int64) {
+func decodeConcat(sb *strings.Builder, subs []*syntax.Regexp, index int64, memo map[*syntax.Regexp]int64) {
 	digits := make([]int64, len(subs))
 	remaining := index
 	for i := len(subs) - 1; i >= 0; i-- {
-		c := regexCapacity(subs[i])
+		c := regexCapacity(subs[i], memo)
 		if c <= 0 {
 			continue
 		}
@@ -450,14 +495,14 @@ func decodeConcat(sb *strings.Builder, subs []*syntax.Regexp, index int64) {
 		remaining /= c
 	}
 	for i, sub := range subs {
-		decodeRegex(sb, sub, digits[i])
+		decodeRegex(sb, sub, digits[i], memo)
 	}
 }
 
 // decodeRepeat picks which repetition-count bucket index falls into (each
 // bucket k has capacity subCap^k), then mixed-radix decodes k copies of sub.
-func decodeRepeat(sb *strings.Builder, sub *syntax.Regexp, index int64, minR, maxR int) {
-	subCap := regexCapacity(sub)
+func decodeRepeat(sb *strings.Builder, sub *syntax.Regexp, index int64, minR, maxR int, memo map[*syntax.Regexp]int64) {
+	subCap := regexCapacity(sub, memo)
 	remaining := index
 	for k := minR; k <= maxR; k++ {
 		bucketCap := safePow(subCap, k)
@@ -466,7 +511,7 @@ func decodeRepeat(sb *strings.Builder, sub *syntax.Regexp, index int64, minR, ma
 			for i := range subs {
 				subs[i] = sub
 			}
-			decodeConcat(sb, subs, remaining)
+			decodeConcat(sb, subs, remaining, memo)
 			return
 		}
 		remaining -= bucketCap

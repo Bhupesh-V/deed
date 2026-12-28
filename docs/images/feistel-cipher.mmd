@@ -1,21 +1,21 @@
 flowchart TB
-    L0["L (bits 32-63)"]
-    R0["R (bits 0-31)"]
+    IN["64-bit row index
+    L = high 32 bits, R = low 32 bits"]
 
-    L0 --> FR1["F(L, Key1)"]
-    FR1 --> X1(("XOR"))
-    R0 --> X1
-    X1 --> R1["R' = R XOR F(L, Key1)"]
+    IN -- L --> R1["round 1
+    R' = R xor F(L, Key1)"]
+    IN -- R --> R1
 
-    R1 --> FR2["F(R', Key2)"]
-    FR2 --> X2(("XOR"))
-    L0 --> X2
-    X2 --> L1["L' = L XOR F(R', Key2)"]
+    IN -- L --> R2["round 2
+    L' = L xor F(R', Key2)"]
+    R1 -- R' --> R2
 
-    L1 --> FR3["F(L', Key3)"]
-    FR3 --> X3(("XOR"))
-    R1 --> X3
-    X3 --> R2["R'' = R' XOR F(L', Key3)"]
+    R1 -- R' --> R3["round 3
+    R'' = R' xor F(L', Key3)"]
+    R2 -- L' --> R3
 
-    L1 --> OUT["scrambled 64-bit value = L' << 32 | R''"]
-    R2 --> OUT
+    R2 -- L' --> OUT["scrambled 64-bit value
+    = L' << 32 | R''"]
+    R3 -- R'' --> OUT
+
+    linkStyle 2,4,6 stroke-dasharray: 5 5

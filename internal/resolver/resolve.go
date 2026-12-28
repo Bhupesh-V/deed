@@ -16,12 +16,24 @@ type Resolver struct {
 	dependencyGraph map[string][]string
 	// Dependencies maps TableName -> Set of AllPrerequisiteTables
 	Dependencies map[string]map[string]struct{}
+
+	// treeCache holds the fully-built tree for every table whose Dependencies
+	// set is already complete, keyed by table name. Without this, a
+	// diamond-shaped schema (two tables sharing a common ancestor) re-walks
+	// the shared ancestor's whole subtree once per incoming path — classic
+	// overlapping-subproblems blowup. Safe to reuse across calls: a table's
+	// FK columns always point at the same parents regardless of who's
+	// asking, so "does X's own subtree loop back into X" is a fixed property
+	// of the schema, already correctly determined the first time X was
+	// fully resolved (see docs/time-complexity-audit.md).
+	treeCache map[string]*tree.Tree
 }
 
 func New() *Resolver {
 	return &Resolver{
 		dependencyGraph: make(map[string][]string),
 		Dependencies:    make(map[string]map[string]struct{}),
+		treeCache:       make(map[string]*tree.Tree),
 	}
 }
 
@@ -60,14 +72,30 @@ func (r *Resolver) GetDependencyTreeUI(tableName string, tables map[string]*mode
 
 	t := tree.New().Root(styles.Node.Render(tableName))
 
-	// Stop recursion if already visited on this branch to avoid infinite cycles
+	// A cycle within the CURRENT traversal path takes priority over the
+	// memoized-result cache below — re-entering a table already on this
+	// path is a real cycle regardless of whether that table was previously
+	// fully resolved via some other, unrelated path.
 	if visited[tableName] {
 		return t.Child(lipgloss.NewStyle().Faint(true).Render("(circular reference)"))
 	}
+
+	// Already fully resolved from a previous call. Dependencies[tableName] is
+	// already complete, so return a lightweight placeholder here and leave the
+	// full cached subtree unattached — attaching the real subtree as a child
+	// would make lipgloss/tree re-render it in full every time it's
+	// referenced (it walks a DAG as if every edge were a fresh tree),
+	// reintroducing the same blowup as a rendering cost even though the
+	// Dependencies computation above is already fixed.
+	if _, ok := r.treeCache[tableName]; ok {
+		return tree.New().Root(styles.Node.Render(tableName) + lipgloss.NewStyle().Faint(true).Render(" (see above)"))
+	}
+
 	visited[tableName] = true
 
 	entity, exists := tables[tableName]
 	if !exists {
+		r.treeCache[tableName] = t
 		return t
 	}
 
@@ -110,6 +138,8 @@ func (r *Resolver) GetDependencyTreeUI(tableName string, tables map[string]*mode
 	t.Enumerator(cardinalityEnumerator(parents))
 	t.Indenter(cardinalityIndenter(parents))
 
+	r.treeCache[tableName] = t
+
 	return t
 }
 
@@ -127,8 +157,8 @@ func cardinalityEnumerator(parents []parentRef) tree.Enumerator {
 
 // cardinalityIndenter continues the vertical bar under a branch at the same width
 // as cardinalityEnumerator produces, so nested subtrees line up under the first
-// letter of the table name. Width is measured with lipgloss.Width (display columns,
-// not bytes) since the connector is built from multi-byte box-drawing runes.
+// letter of the table name. Width is measured in display columns via lipgloss.Width,
+// since the connector is built from multi-byte box-drawing runes.
 func cardinalityIndenter(parents []parentRef) tree.Indenter {
 	enum := cardinalityEnumerator(parents)
 	return func(children tree.Children, i int) string {
