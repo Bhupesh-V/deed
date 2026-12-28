@@ -91,6 +91,10 @@ migrate-force v:
 build:
     go build -o deed
 
+# Build cross-platform release archives + checksums into ./releases (same script CI uses to publish releases)
+release-build:
+    ./build
+
 # Recreates test db & builds deed binary
 build-env: clean env build
 
