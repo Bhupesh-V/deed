@@ -2,12 +2,12 @@ package cmd
 
 import (
 	"context"
-	"deed/database/postgres"
-	"deed/internal/config"
-	"deed/internal/deed"
-	"deed/internal/models"
-	"deed/internal/styles"
 	"fmt"
+	"github.com/Bhupesh-V/deed/database/postgres"
+	"github.com/Bhupesh-V/deed/internal/config"
+	"github.com/Bhupesh-V/deed/internal/deed"
+	"github.com/Bhupesh-V/deed/internal/models"
+	"github.com/Bhupesh-V/deed/internal/styles"
 	"log"
 	"os"
 	"strings"

@@ -1,9 +1,9 @@
 package resolver
 
 import (
-	"deed/internal/config"
-	"deed/internal/models"
-	"deed/pkg/checkexpr"
+	"github.com/Bhupesh-V/deed/internal/config"
+	"github.com/Bhupesh-V/deed/internal/models"
+	"github.com/Bhupesh-V/deed/pkg/checkexpr"
 	"testing"
 )
 

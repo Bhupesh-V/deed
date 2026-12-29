@@ -2,9 +2,9 @@ package stream
 
 import (
 	"context"
-	"deed/internal/config"
-	"deed/internal/models"
 	"encoding/json"
+	"github.com/Bhupesh-V/deed/internal/config"
+	"github.com/Bhupesh-V/deed/internal/models"
 	"slices"
 	"strings"
 	"sync"

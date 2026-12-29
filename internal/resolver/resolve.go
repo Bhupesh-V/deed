@@ -1,9 +1,9 @@
 package resolver
 
 import (
-	"deed/internal/models"
-	"deed/internal/styles"
 	"fmt"
+	"github.com/Bhupesh-V/deed/internal/models"
+	"github.com/Bhupesh-V/deed/internal/styles"
 	"maps"
 	"strings"
 

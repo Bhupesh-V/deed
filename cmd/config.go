@@ -2,10 +2,10 @@ package cmd
 
 import (
 	"context"
-	"deed/database/postgres"
-	"deed/internal/config"
 	"encoding/json"
 	"fmt"
+	"github.com/Bhupesh-V/deed/database/postgres"
+	"github.com/Bhupesh-V/deed/internal/config"
 	"log"
 	"os"
 

@@ -1,7 +1,7 @@
 package main
 
 import (
-	"deed/cmd"
+	"github.com/Bhupesh-V/deed/cmd"
 )
 
 func main() {

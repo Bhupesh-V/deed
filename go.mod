@@ -1,4 +1,4 @@
-module deed
+module github.com/Bhupesh-V/deed
 
 go 1.26.3
 

@@ -2,9 +2,9 @@ package stream
 
 import (
 	"context"
-	"deed/internal/config"
-	"deed/internal/models"
-	"deed/internal/resolver"
+	"github.com/Bhupesh-V/deed/internal/config"
+	"github.com/Bhupesh-V/deed/internal/models"
+	"github.com/Bhupesh-V/deed/internal/resolver"
 	"sync"
 	"testing"
 	"time"

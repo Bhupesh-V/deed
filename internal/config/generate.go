@@ -1,8 +1,8 @@
 package config
 
 import (
-	"deed/internal/models"
 	"encoding/json"
+	"github.com/Bhupesh-V/deed/internal/models"
 	"slices"
 	"strings"
 )

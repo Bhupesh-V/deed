@@ -1,7 +1,7 @@
 package fake
 
 import (
-	"deed/pkg/calc"
+	"github.com/Bhupesh-V/deed/pkg/calc"
 	"math"
 	"math/big"
 	"regexp"

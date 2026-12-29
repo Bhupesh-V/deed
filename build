@@ -48,7 +48,7 @@ for PLATFORM in "${PLATFORMS[@]}"; do
   echo "→ Building for $GOOS/$GOARCH"
 
   # Inject only the Version variable into Go's linker flags
-  LDFLAGS="-s -w -X deed/cmd.Version=${VERSION}"
+  LDFLAGS="-s -w -X github.com/Bhupesh-V/deed/cmd.Version=${VERSION}"
 
   # Set env vars and build with reproducible flags
   env GOOS=$GOOS GOARCH=$GOARCH CGO_ENABLED=0 go build \

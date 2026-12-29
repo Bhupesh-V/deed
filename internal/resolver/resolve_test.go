@@ -1,8 +1,8 @@
 package resolver
 
 import (
-	"deed/internal/models"
 	"fmt"
+	"github.com/Bhupesh-V/deed/internal/models"
 	"strings"
 	"testing"
 	"time"

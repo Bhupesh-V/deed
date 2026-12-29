@@ -1,7 +1,7 @@
 package resolver
 
 import (
-	"deed/internal/models"
+	"github.com/Bhupesh-V/deed/internal/models"
 	"testing"
 )
 

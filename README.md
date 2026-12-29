@@ -54,7 +54,11 @@ checksum, installs to `/usr/local/bin`):
 curl -fsSL https://raw.githubusercontent.com/Bhupesh-V/deed/main/install | sh
 ```
 
-Or grab a binary directly from the [releases page](https://github.com/Bhupesh-V/deed/releases).
+Or grab a binary directly from the [releases page](https://github.com/Bhupesh-V/deed/releases), or build from source with Go installed:
+
+```bash
+go install github.com/Bhupesh-V/deed@latest
+```
 
 ## 🗄️ Database Coverage
 

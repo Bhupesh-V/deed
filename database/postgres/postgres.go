@@ -2,11 +2,11 @@ package postgres
 
 import (
 	"context"
-	"deed/database"
-	"deed/internal/models"
-	"deed/internal/stream"
 	"encoding/json"
 	"fmt"
+	"github.com/Bhupesh-V/deed/database"
+	"github.com/Bhupesh-V/deed/internal/models"
+	"github.com/Bhupesh-V/deed/internal/stream"
 	"log"
 	"time"
 

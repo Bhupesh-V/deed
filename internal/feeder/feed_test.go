@@ -2,10 +2,10 @@ package feeder
 
 import (
 	"context"
-	"deed/internal/config"
-	"deed/internal/models"
-	"deed/internal/stream"
 	"errors"
+	"github.com/Bhupesh-V/deed/internal/config"
+	"github.com/Bhupesh-V/deed/internal/models"
+	"github.com/Bhupesh-V/deed/internal/stream"
 	"sync"
 	"testing"
 )

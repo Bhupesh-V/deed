@@ -1,6 +1,6 @@
 package resolver
 
-import "deed/internal/models"
+import "github.com/Bhupesh-V/deed/internal/models"
 
 // CorrelatedFKGroup describes two FK columns on the same entity that should
 // be resolved together as a unit, because one column's parent table itself

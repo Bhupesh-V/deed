@@ -2,19 +2,19 @@ package feeder
 
 import (
 	"context"
-	"deed/database"
-	"deed/internal/config"
-	"deed/internal/models"
-	"deed/internal/resolver"
-	"deed/internal/stream"
 	"errors"
 	"fmt"
+	"github.com/Bhupesh-V/deed/database"
+	"github.com/Bhupesh-V/deed/internal/config"
+	"github.com/Bhupesh-V/deed/internal/models"
+	"github.com/Bhupesh-V/deed/internal/resolver"
+	"github.com/Bhupesh-V/deed/internal/stream"
 	"slices"
 	"strings"
 	"sync"
 
-	"deed/pkg/calc"
-	"deed/pkg/fake"
+	"github.com/Bhupesh-V/deed/pkg/calc"
+	"github.com/Bhupesh-V/deed/pkg/fake"
 )
 
 type Feeder struct {

@@ -1,9 +1,9 @@
 package fake
 
 import (
-	"deed/internal/models"
-	"deed/pkg/calc"
 	"fmt"
+	"github.com/Bhupesh-V/deed/internal/models"
+	"github.com/Bhupesh-V/deed/pkg/calc"
 	"math"
 	"math/big"
 	"math/bits"

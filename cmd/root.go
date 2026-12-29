@@ -6,7 +6,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// Version is set at build time via -ldflags "-X deed/cmd.Version=..." (see ./build)
+// Version is set at build time via -ldflags "-X github.com/Bhupesh-V/deed/cmd.Version=..." (see ./build)
 var Version string = "dev"
 
 // rootCmd represents the base command when called without any subcommands

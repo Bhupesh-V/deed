@@ -2,8 +2,8 @@ package database
 
 import (
 	"context"
-	"deed/internal/models"
-	"deed/internal/stream"
+	"github.com/Bhupesh-V/deed/internal/models"
+	"github.com/Bhupesh-V/deed/internal/stream"
 )
 
 type Database interface {
