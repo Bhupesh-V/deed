@@ -36,10 +36,10 @@ https://github.com/user-attachments/assets/0561f295-efcf-465a-8884-c131c934ed08
 
 | | Hand-rolled scripts / Faker | Anonymized prod dump | Commercial data-gen tools | `deed` |
 | :--- | :---: | :---: | :---: | :---: |
-| Real data ever leaves your infra | — | Sometimes (export/dump) | Depends on the tool — some stay local, others are cloud-only unless you pay for enterprise-tier self-hosting | Never |
+| Real data leaves your infra | — | Sometimes (export/dump) | Depends on the tool — some stay local, others are cloud-only unless you pay for enterprise-tier self-hosting | Never |
 | Foreign-key & relationship aware | Manual, per-script | Yes (it's real data) | Depends on the tool — some auto-detect from a real schema, others need every relationship wired by hand | Automatic, from your schema |
 | Scales with rows requested | Depends on the script | Limited to what prod already has | Varies widely by vendor and pricing tier | Θ(N) <br> 4x rows costs ~3.8x time (see [Performance](#performance)) |
-| Setup | Custom code, every project | Compliance review, every time | Ranges from self-serve signup to sales-contact-only, depending on the product | Single CLI + a config file |
+| Setup | Custom code, every project | Compliance review, every time | Ranges from self-serve signup to sales-contact-only | Single CLI + a config file |
 
 Commercial tools split into two groups:
 - the ones that keep data on your own infrastructure need every relationship wired up by hand, and 
@@ -189,16 +189,18 @@ The scaling behind these numbers is explained, derived, and checked against real
 
 ### Summary from test runs
 
-| Target Dataset | Tables Ingested | Total Rows | Execution Time |
-| :--- | :---: | :---: | :---: |
-| **Complex Relational Tree** | 10 tables | **5.00M+** | **16.70s** |
-| **Single Table** | 1 table | **20.00M** | **58.58s** |
-| **Massive Flat Ingestion** | 1 table | **67.00M** | **63.34s** |
+| Target Dataset | Tables Ingested | Columns per Table | Total Rows | Execution Time |
+| :--- | :---: | :---: | :---: | :---: |
+| **Complex Relational Tree** | 10 tables | 3–8 (56 total) | **5.00M+** | **16.70s** |
+| **Single Table** | 1 table | 6 | **20.00M** | **58.58s** |
+| **Massive Flat Ingestion** | 1 table | 4 | **67.00M** | **63.34s** |
 
 <details>
 <summary><b>View Test Run Output</b></summary>
 
 #### Test 1: 1M rows across 5 root tables (10 total resolved dependencies)
+
+10 tables, 3–8 columns each (56 columns total), spanning UUID and `INT IDENTITY` primary keys, a Postgres enum, and multiple `CHECK`-constrained columns.
 
 ```bash
 Dependencies for proof_verifications
@@ -237,6 +239,8 @@ Seeding Data (10 tables)
 
 #### Test 2: 20 Million rows in 1 table
 
+6 columns: a UUID PK, a Postgres enum, two VARCHAR/TEXT fields, a boolean, and a timestamp.
+
 ```bash
 Dependencies for system_event_logs
 
@@ -251,6 +255,8 @@ Seeding Data (1 tables)
 ```
 
 #### Test 3: 67 Million rows in 1 table
+
+4 columns, two of them integer arrays — the thinnest schema of the three tests. Generation cost scales with column count ($\Theta(N\cdot C)$), so this is the one that hits 1.06M rows/s, well above Test 1 and Test 2.
 
 ```bash
 Dependencies for warehouse_shelf_grid
