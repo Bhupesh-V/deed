@@ -11,7 +11,7 @@
 
 
 
-https://github.com/user-attachments/assets/2868301c-572b-4b92-82a9-5de7853e0002
+https://github.com/user-attachments/assets/0561f295-efcf-465a-8884-c131c934ed08
 
 
 </div>
@@ -22,7 +22,7 @@ https://github.com/user-attachments/assets/2868301c-572b-4b92-82a9-5de7853e0002
 
 * **Zero Prod Data Access:** You don't have access to production databases due to strict compliance, privacy, or security regulations.
 * **Optimizing at Scale:** Your app is growing and your database is pulling heavy weight. You need realistic volume to continuously benchmark and refine your **SQL queries** and **indexes**.
-* **Realistic Load Testing:** You need a quick, painless way to generate massive datasets locally without spending days writing custom seed scripts.
+* **Realistic Load Testing:** You need a quick, painless way to generate massive datasets locally without spending hours writing custom seed scripts.
 
 > [!IMPORTANT]
 > `deed` only ever talks to the database connection you give it. No telemetry. No account. No API key. Your schema and generated data stay on your own infrastructure.
@@ -38,10 +38,12 @@ https://github.com/user-attachments/assets/2868301c-572b-4b92-82a9-5de7853e0002
 | :--- | :---: | :---: | :---: | :---: |
 | Real data ever leaves your infra | — | Sometimes (export/dump) | Depends on the tool — some stay local, others are cloud-only unless you pay for enterprise-tier self-hosting | Never |
 | Foreign-key & relationship aware | Manual, per-script | Yes (it's real data) | Depends on the tool — some auto-detect from a real schema, others need every relationship wired by hand | Automatic, from your schema |
-| Scales with rows requested | Depends on the script | Limited to what prod already has | Varies widely by vendor and pricing tier | Θ(N) — 4x rows costs ~3.8x time (see [Performance](#performance)) |
+| Scales with rows requested | Depends on the script | Limited to what prod already has | Varies widely by vendor and pricing tier | Θ(N) <br> 4x rows costs ~3.8x time (see [Performance](#performance)) |
 | Setup | Custom code, every project | Compliance review, every time | Ranges from self-serve signup to sales-contact-only, depending on the product | Single CLI + a config file |
 
-Commercial tools split into two groups: the ones that keep data on your own infrastructure need every relationship wired up by hand, and the ones that auto-detect foreign keys from a real schema only do that as a hosted service, unless you pay for enterprise self-hosting.
+Commercial tools split into two groups:
+- the ones that keep data on your own infrastructure need every relationship wired up by hand, and 
+- the ones that auto-detect foreign keys from a real schema only do that as a hosted service, unless you pay for enterprise self-hosting.
 
 <!--
 Named comparison, sourced — uncomment when ready to name specific tools publicly.
@@ -71,7 +73,7 @@ go install github.com/Bhupesh-V/deed@latest
 
 ## 🗄️ Database Coverage
 
-PostgreSQL today, with the `Database` interface (`database/database.go`) kept engine-agnostic for future adapters. Full column-type and constraint support matrix: [docs/database-coverage.md](docs/database-coverage.md).
+Full column-type and constraint support matrix: [docs/database-coverage.md](docs/database-coverage.md).
 
 ## 🚀 Usage
 
