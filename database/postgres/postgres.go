@@ -199,6 +199,16 @@ func (p *postgres) GetEntities(ctx context.Context) ([]models.Entity, error) {
 		})
 	}
 
+	// CHECK constraints aren't naturally scoped to one column the way
+	// PRIMARY KEY/UNIQUE/FOREIGN KEY are via key_column_usage (a CHECK can
+	// reference several columns, e.g. `end_time > start_time`), so they're
+	// fetched here as a second, table-level query — still O(1) round trips
+	// total, for the whole schema in one pass. See docs/algorithms.md for
+	// how the clause text itself is parsed and analyzed.
+	if err := p.attachCheckConstraints(ctx, tableMap); err != nil {
+		return nil, err
+	}
+
 	// Compile everything back into a cleanly ordered slice of Table structs
 	tables := make([]Table, 0, len(tableMap))
 	for _, name := range orderedTableNames {
@@ -216,6 +226,7 @@ func (p *postgres) GetEntities(ctx context.Context) ([]models.Entity, error) {
 				constraints = append(constraints, models.Constraint{
 					Name:             ctr.Name,
 					Type:             ctr.Type,
+					CheckClause:      ctr.CheckClause,
 					ReferencedTable:  ctr.ReferencedTable,
 					ReferencedColumn: ctr.ReferencedColumn,
 				})
@@ -249,13 +260,72 @@ func (p *postgres) GetEntities(ctx context.Context) ([]models.Entity, error) {
 			})
 		}
 
+		tableConstraints := make([]models.Constraint, 0, len(t.Constraints))
+		for _, ctr := range t.Constraints {
+			tableConstraints = append(tableConstraints, models.Constraint{
+				Name:        ctr.Name,
+				Type:        ctr.Type,
+				CheckClause: ctr.CheckClause,
+			})
+		}
+
 		entities = append(entities, models.Entity{
-			Name:    t.Name,
-			Columns: cols,
-			// Map t.Columns, t.HasIndexes, or t.HasTriggers here if models.Entity has fields for them
+			Name:        t.Name,
+			Columns:     cols,
+			Constraints: tableConstraints,
+			// Map t.HasIndexes, or t.HasTriggers here if models.Entity has fields for them
 		})
 	}
 	return entities, nil
+}
+
+// attachCheckConstraints fetches every CHECK constraint's clause text in one
+// query for the whole schema and attaches it to the matching table in
+// tableMap. CHECK constraints are absent from
+// information_schema.key_column_usage entirely (that view is scoped to
+// unique/primary-key/foreign-key constraints), so they need this separate
+// query of their own — confirmed by running both queries directly against
+// a live Postgres instance.
+func (p *postgres) attachCheckConstraints(ctx context.Context, tableMap map[string]*Table) error {
+	query := `
+	SELECT
+		tc.table_name,
+		tc.constraint_name,
+		cc.check_clause
+	FROM
+		information_schema.table_constraints AS tc
+		JOIN information_schema.check_constraints AS cc ON tc.constraint_name = cc.constraint_name
+		AND tc.table_schema = cc.constraint_schema
+	WHERE
+		tc.table_schema = $1
+		AND tc.constraint_type = 'CHECK'
+		AND cc.check_clause NOT ILIKE '%IS NOT NULL'
+	ORDER BY
+		tc.table_name;
+	`
+
+	rows, err := p.pg.Query(ctx, query, "public")
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var tableName, constraintName, checkClause string
+		if err := rows.Scan(&tableName, &constraintName, &checkClause); err != nil {
+			return err
+		}
+		t, ok := tableMap[tableName]
+		if !ok {
+			continue
+		}
+		t.Constraints = append(t.Constraints, Constraint{
+			Name:        constraintName,
+			Type:        string(models.Check),
+			CheckClause: &checkClause,
+		})
+	}
+	return rows.Err()
 }
 
 // A 50% faster query to get entities and their metadata

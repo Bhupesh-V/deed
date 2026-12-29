@@ -224,6 +224,8 @@ func (f *Feeder) Prepare(
 		return nil, nil, err
 	}
 
+	checkPlans := resolveCheckPlans(entity, tr)
+
 	const channelBatchSize = 5000
 
 	st := stream.New(
@@ -236,9 +238,27 @@ func (f *Feeder) Prepare(
 		bounds,
 		config,
 		correlatedGroups,
+		checkPlans,
 	)
 
 	return colNames, st, nil
+}
+
+// resolveCheckPlans resolves every CHECK constraint on entity into a
+// per-column generation rule, once per table — see resolver.FindCheckPlans
+// and docs/algorithms.md for how a clause's text becomes a bound/discrete
+// set/relative-column rule (or is left out entirely when unsupported).
+func resolveCheckPlans(entity *models.Entity, tr *config.TableRule) []stream.CheckPlan {
+	detected := resolver.FindCheckPlans(entity, tr)
+	if len(detected) == 0 {
+		return nil
+	}
+
+	plans := make([]stream.CheckPlan, 0, len(detected))
+	for _, p := range detected {
+		plans = append(plans, stream.CheckPlan{Column: p.Column, Plan: p.Plan, Group: p.Group})
+	}
+	return plans
 }
 
 // resolveCorrelatedGroups builds a one-time correlation index for every

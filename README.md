@@ -53,44 +53,7 @@ https://github.com/user-attachments/assets/2868301c-572b-4b92-82a9-5de7853e0002
 
 ## 🗄️ Database Coverage
 
-### PostgreSQL
-
-#### **Column Types**
-
-| Category | Status | Supported Types |
-| :--- | :---: | :--- |
-| **Numeric** | ✅ | `int2`, `int4`, `int8`, `numeric`, `decimal`, `float4`, `float8`, `serial`, `bigserial` |
-| **Character** | ✅ | `varchar`, `char`, `text`, `bpchar` |
-| **Boolean** | ✅ | `boolean` |
-| **UUID** | ✅ | `uuid` |
-| **Arrays** | ✅ | `text[]`, `int[]`, etc. |
-| **Network** | ✅ | `inet`, `cidr`, `macaddr`, `macaddr8` |
-| **Enum** | ✅ | Custom `ENUM` types |
-| **Date & Time** | ✅ | `date`, `time`, `timetz`, `timestamp`, `timestamptz`, `interval` |
-| **JSON** | ⏳ | `json`, `jsonb` *(Planned)* |
-| **Binary** | ⏳ | `bytea` *(Planned)* |
-| **Ranges** | ⏳ | `int4range`, `numrange`, `tsrange`, `tstzrange`, `daterange` *(Planned)* |
-| **Full-Text** | ⏳ | `tsvector`, `tsquery` *(Planned)* |
-| **Geometric** | ⏳ | `point`, `line`, `lseg`, `box`, `path`, `polygon`, `circle` *(Planned)* |
-| **Bit Strings** | ⏳ | `bit`, `bit varying` *(Planned)* |
-| **Composite** | ⏳ | User-defined composite types *(Planned)* |
-
-#### **Constraints & Modifiers**
-
-| Constraint / Feature | Status | Notes / Sub-features |
-| :--- | :---: | :--- |
-| **Primary Key** | ✅ | Supported |
-| **Not Null** | ✅ | Supported |
-| **Unique** | ✅ | Supported |
-| **Default Expressions** | ✅ | Supported |
-| **Generated Columns** | ✅ | `GENERATED AS IDENTITY`, `GENERATED ALWAYS AS (...) STORED` |
-| **Simple Foreign Key** | ✅ | Resolved across parent dependencies |
-| **Composite Foreign Key** | ⏳ | *(Planned)* |
-| **Self-Referencing FK** | ⏳ | *(Planned)* |
-| **Check Constraints** | ⏳ | *(Planned)* |
-| **Exclusion Constraints** | ⏳ | *(Planned)* |
-| **Timing Modifiers** | ⏳ | `DEFERRABLE`, `INITIALLY DEFERRED / IMMEDIATE` *(Planned)* |
-
+PostgreSQL today, with the `Database` interface (`database/database.go`) kept engine-agnostic for future adapters. Full column-type and constraint support matrix: [docs/database-coverage.md](docs/database-coverage.md).
 
 ## 🚀 Usage
 

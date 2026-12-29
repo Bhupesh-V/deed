@@ -9,8 +9,11 @@ type Entity struct {
 	Schema  string
 	Name    string
 	Columns []Column
-	// TODO: tables can have Constraint too!
-	// Constraints []Constraint
+	// Constraints holds table-level constraints that aren't naturally
+	// scoped to a single column — currently just CHECK constraints, since a
+	// CHECK can reference multiple columns at once (e.g. `end_time >
+	// start_time`). See internal/resolver.FindCheckPlans.
+	Constraints []Constraint
 }
 
 type Column struct {
@@ -37,6 +40,7 @@ type DataType struct {
 type Constraint struct {
 	Name             string
 	Type             string
+	CheckClause      *string // populated when Type == string(Check)
 	ReferencedTable  *string
 	ReferencedColumn *string
 }

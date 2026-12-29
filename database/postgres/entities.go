@@ -4,6 +4,7 @@ package postgres
 type Constraint struct {
 	Name             string  `json:"name"`
 	Type             string  `json:"type"`
+	CheckClause      *string `json:"check_clause"`      // Will be populated if Type == "CHECK"
 	ReferencedTable  *string `json:"referenced_table"`  // Will be populated if Type == "FOREIGN KEY"
 	ReferencedColumn *string `json:"referenced_column"` // Will be populated if Type == "FOREIGN KEY"
 }
@@ -38,6 +39,12 @@ type Table struct {
 	HasIndexes  bool
 	HasTriggers bool
 	Columns     []Column
+	// Constraints holds table-level constraints that aren't naturally
+	// scoped to one column — currently just CHECK constraints (a CHECK can
+	// reference several columns at once, e.g. `end_time > start_time`, so
+	// information_schema has no single-column home for it the way it does
+	// for PRIMARY KEY/UNIQUE/FOREIGN KEY via key_column_usage).
+	Constraints []Constraint
 }
 
 // FlatRow maps directly to the columns returned by the new joined SQL query.

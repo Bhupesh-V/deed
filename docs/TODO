@@ -1,5 +1,5 @@
 - [x] Update Regex pattern generation in the same form as HashCounter.
-- [ ] Add Dynamic JSON support for `jsonb` columns.
+- [x] Add Dynamic JSON support for `jsonb` columns.
 - [ ] Add parallel pg connections.
 - [x] Add progress indicators per table.
 - [x] Add `enum` data type support.
@@ -7,3 +7,4 @@
 - [x] Bug: Tables individually supplied via --table args also need to included in ingestion hierarchy (e.g proof_verifications & user_profiles)
 - [x] Multi-column FK lineage consistency: FK columns on the same row are resolved independently, so two FK columns can each be individually valid but point at unrelated parents (e.g. an `order_shipment` row's `warehouse_id` and `carrier_route_id` referencing parents that wouldn't actually co-occur in a real order). Fixed for the one-bridge-hop, ordered-integer-PK case via automatic correlated-FK detection (`algorithms.md` Section 8); deeper chains and UUID/string-keyed parents still fall back to independent generation.
 - [ ] Un-ruled plain columns can produce values that are type-correct but semantically wrong, and that fails silently downstream rather than erroring loudly (e.g. an unconstrained `varchar` status column getting a random string an app's fallback logic silently misreads, or a non-FK `integer` column used for partitioning getting near-unique values and blowing up partition count). `pattern`/`weights` fix this once someone adds a rule, but nothing flags an un-ruled column as risky before the fact.
+- [x] CHECK constraints are invisible to `deed` — an un-ruled column with a `CHECK` (e.g. a `status` enum list, a `BETWEEN` range, `end_time > start_time`) generates a free value and fails the whole table's INSERT. Fixed for the common shapes (value ranges, `IN`/enum lists, column-vs-column comparisons) via a purpose-built pure-Go parser + union-find/interval analysis (`pkg/checkexpr`, `algorithms.md` Section 9), deliberately avoiding an SMT solver — the natural choice (Z3) is cgo-only and would break `CGO_ENABLED=0` cross-compilation. Arithmetic-blended expressions, arbitrary `OR`, and `NOT IN`/`NOT BETWEEN` still fall back to independent generation.

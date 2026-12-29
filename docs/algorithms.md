@@ -1,6 +1,6 @@
 # Algorithms in `deed`
 
-Eight algorithms behind `deed`'s data generation.
+Nine algorithms behind `deed`'s data generation.
 Each entry explains the problem two ways — why `deed` specifically needs
 it, then the general math/CS version of the same problem — followed by a
 tiny example, the math behind it with a verified worked example, and where
@@ -443,3 +443,115 @@ are picked independently.
 H. Garcia-Molina, J. D. Ullman, J. Widom, *Database Systems: The Complete
 Book*, 2nd ed. — the "Hash-Join Algorithm" section covers the build/probe
 shape this follows.
+
+## 9. CHECK-constraint satisfaction — generating values that already pass a CHECK
+
+**Use-case:** A column with a `CHECK` constraint (`status IN ('PAID',
+'SHIPPED', ...)`, `rating BETWEEN 1 AND 5`, `end_time > start_time`) is
+invisible to `deed` unless someone manually writes a matching `pattern` or
+`weights` override. Without one, `deed` generates a free random value and
+Postgres rejects it at `INSERT`, failing that table's whole batch — the
+single most common way a first `deed seed` run against a real schema fails
+outright.
+
+**The general problem:** Given a boolean expression over a row's columns,
+generate values that satisfy it — without re-deriving a solution by brute
+force or trial-and-error insertion, and ideally without re-solving anything
+per row.
+
+**Why not reach for an SMT solver?** The textbook tool for "find values
+satisfying an arbitrary boolean/arithmetic expression" is a solver like Z3.
+An actual proof-of-concept was built this way (parse the clause with
+`pganalyze/pg_query_go`, translate to Z3 constraints, ask Z3 for a
+satisfying row) and it worked — but both of those libraries wrap C/C++ via
+cgo, and `go-z3` specifically links Z3 as a *dynamic shared library*, so
+every machine that *builds* `deed` and every machine that *runs* it would
+need Z3 installed first. `deed`'s release pipeline cross-compiles six
+platform/arch targets from one CI runner with `CGO_ENABLED=0` — a cgo
+dependency breaks that outright, and a dynamically-linked one breaks the
+"single static binary, zero setup" distribution model entirely. The
+real-world CHECK shapes that matter most (`IN`-lists, simple numeric
+ranges, one column compared to another) don't need a general solver at
+all — they're solvable with plain interval arithmetic and graph traversal,
+both pure Go, zero new dependencies. An SMT solver only earns its keep for
+genuinely arithmetic-blended multi-column expressions (`life*2 <= drop +
+10`), which this implementation deliberately leaves alone.
+
+**Example:** `(end_time > start_time)` only reveals that *moving both
+columns by the same amount preserves the relationship* — it says nothing
+about which one to generate first or by how much. Parse the clause into a
+tree, walk it once to notice `end_time` and `start_time` are tied together
+by a `>`, generate `start_time` the ordinary way, then set `end_time` to
+`start_time` plus a fixed step in the direction the clause requires.
+
+![CHECK constraint diagram](images/check-constraint.png)
+([diagram source](images/check-constraint.mmd))
+
+**Math:** Parsing is a hand-written [recursive-descent
+parser](https://en.wikipedia.org/wiki/Recursive_descent_parser) — one
+function per grammar rule, scoped to exactly the grammar Postgres's
+`check_clause` text uses (no subqueries, no function calls), $O(n)$ in the
+clause's length, run once per table.
+
+Analysis merges every `column OP column` leaf into a group via **union-find
+with path compression** — `end_time > start_time` and `b > c` on a shared
+column union into one group in $O(\alpha(n))$ amortized per union
+(inverse-Ackermann, effectively constant):
+
+$$\text{find}(x) = \begin{cases} x & \text{parent}(x) = x \\ \text{find}(\text{parent}(x)) & \text{otherwise, with path compression} \end{cases}$$
+
+Each group's *direction* (which member is bigger) is recovered separately
+via a breadth-first search over the original comparison edges, assigning
+every member a signed integer offset relative to one designated root
+(offset 0) — $O(V+E)$ over the group's own tiny edge set. Generation is then
+$O(1)$ per row: the root gets an ordinary value, every other member is
+`root ± offset`.
+
+Worked example, verified by running the real code — a 3-row stream over
+`(end_time > start_time)`, both `timestamp` columns:
+
+```
+row 0: start_time=2026-12-28 13:09:02 end_time=2026-12-28 14:09:02
+row 1: start_time=2026-12-28 13:09:03 end_time=2026-12-28 14:09:03
+row 2: start_time=2026-12-28 13:09:04 end_time=2026-12-28 14:09:04
+```
+
+And for `status = ANY (ARRAY['PAID','SHIPPED','PENDING','CANCELLED'])` —
+Postgres's own deparse of an `IN`-list — 8 rows through the same
+`calc.AliasTable` weighted columns already use:
+
+```
+row 0: status=PAID       row 4: status=SHIPPED
+row 1: status=PENDING    row 5: status=PAID
+row 2: status=SHIPPED    row 6: status=PENDING
+row 3: status=PAID       row 7: status=PENDING
+```
+
+**What's deliberately out of scope:** arithmetic-blended operands
+(`life*2 <= drop + 10`), `NOT IN`/`NOT BETWEEN`/`<>` (deny-lists over a
+large or unbounded domain aren't constructively satisfiable the same way),
+and an `OR` across *different* columns (no single generated value can
+straddle "satisfies disjunct A" and "satisfies disjunct B" for two
+unrelated columns at once). Also conservatively skipped: a relative group
+where any member also carries its own bound or a nullable escape, or where
+members mix numeric and timestamp columns — each case is individually
+solvable, but the combination is rare enough in real schemas that
+independent generation was the simpler, always-correct choice over
+building out every interaction. `tests/postgres`'s own schema has a live
+example: `promotional_discounts.chk_discount_amount_valid` (`discount_value
+> 0.00 AND discount_value < min_order_value`) is exactly this combo, and
+seeding that table does fail at `INSERT` — verified directly, not
+theoretical. Columns touched by any of these fall back to ordinary
+un-ruled generation, identical to having no CHECK at all — the same
+graceful-decline shape composite FK and self-referencing FK already have.
+
+**Where:** `pkg/checkexpr` — `Parse`, `Analyze` (parser, AST, union-find +
+interval analysis, all pure Go); `internal/resolver/check.go` —
+`FindCheckPlans`; `internal/stream/stream.go` — `resolveCheckGroups`,
+`generateFromCheckPlan`, `buildCheckPlans`.
+
+**Source:** R. E. Tarjan, [*Efficiency of a Good But Not Linear Set Union
+Algorithm*](https://dl.acm.org/doi/10.1145/321879.321884), Journal of the
+ACM 22(2), 1975 (union-find with path compression); [Recursive descent
+parser — Wikipedia](https://en.wikipedia.org/wiki/Recursive_descent_parser)
+(parsing technique).

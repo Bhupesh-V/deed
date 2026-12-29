@@ -5,6 +5,7 @@ import (
 	"deed/internal/config"
 	"deed/internal/models"
 	"deed/pkg/calc"
+	"deed/pkg/checkexpr"
 	"deed/pkg/fake"
 	"deed/pkg/uuid"
 	"encoding/json"
@@ -14,6 +15,7 @@ import (
 	"net"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -60,6 +62,82 @@ type Stream struct {
 	// buildCorrelatedGroups and docs/algorithms.md for the hash-join
 	// build/probe this implements.
 	correlatedGroups []*resolvedCorrelatedGroup
+
+	// Precomputed once per CHECK-constraint-derived column, up front — see
+	// buildCheckPlans and docs/algorithms.md. checkPlanByCol is indexed by
+	// cIdx directly (nil where no plan applies), same convention as
+	// aliasTables; checkGroups is consumed once per row in
+	// resolveCheckGroups, the same way correlatedGroups is.
+	checkPlanByCol []*resolvedCheckPlan
+	checkGroups    []*resolvedCheckGroup
+}
+
+// CheckPlan pairs a CHECK-constraint-derived generation rule (see
+// pkg/checkexpr and resolver.FindCheckPlans) with the column it applies to.
+// Resolved once per table, up front, by the feeder.
+type CheckPlan struct {
+	Column string
+	Plan   *checkexpr.ColumnPlan
+	Group  *checkexpr.RelativeGroup // non-nil iff Plan.Kind == checkexpr.KindRelative
+}
+
+// resolvedCheckPlan is a CheckPlan with its column name resolved to a
+// stable index into targetCols, plus whatever precomputed state generation
+// needs. Only built for KindBound and KindDiscreteSet plans — KindRelative
+// plans are handled by resolvedCheckGroup instead.
+type resolvedCheckPlan struct {
+	cIdx       int
+	colKey     string
+	plan       *checkexpr.ColumnPlan
+	aliasTable *calc.AliasTable // built once for KindDiscreteSet, same O(1)-per-row shape as weighted columns
+}
+
+// checkColumnFamily is the subset of Postgres type families
+// resolvedCheckGroup knows how to generate relative-column values for.
+// Anything else (text columns compared to each other, mixed families
+// within one group, ...) is deliberately out of scope — see
+// docs/algorithms.md — and that group falls back to ordinary independent
+// per-column generation, same as if its CHECK constraint didn't exist.
+type checkColumnFamily int
+
+const (
+	familyUnsupported checkColumnFamily = iota
+	familyNumeric
+	familyTimestamp
+)
+
+func columnFamily(baseType string) checkColumnFamily {
+	switch strings.ToLower(baseType) {
+	case "int", "int2", "int4", "int8", "numeric", "decimal", "float", "float4", "float8", "real", "serial", "bigserial":
+		return familyNumeric
+	case "timestamp", "timestamptz", "date", "time", "timetz":
+		return familyTimestamp
+	default:
+		return familyUnsupported
+	}
+}
+
+// resolvedCheckGroup is a RelativeGroup with column names resolved to
+// targetCols indices and each member's signed offset (in "spacing units")
+// relative to the group's root (offset 0, Members[0]), computed once up
+// front via a BFS over the clause's original column-vs-column edges — see
+// docs/algorithms.md. Deliberately conservative: only built when every
+// group member resolved to a plan (none skipped by a user pattern/weights
+// override), none carries an additional own Bound or a NullableEscape, and
+// every member shares the same checkColumnFamily — the combination of a
+// cross-column relation with one of those is rare enough in practice that
+// falling back to independent per-column generation (same as an un-ruled
+// column) is a reasonable, simple, always-correct choice.
+type resolvedCheckGroup struct {
+	members []resolvedCheckGroupMember // members[0] is the root (offset 0)
+	family  checkColumnFamily
+}
+
+type resolvedCheckGroupMember struct {
+	cIdx   int
+	colKey string
+	isInt  bool // for familyNumeric: whether this specific column is int-typed vs numeric/float
+	offset int
 }
 
 // CorrelatedGroup is a prebuilt correlation index pairing two FK columns
@@ -111,6 +189,7 @@ func New(
 	bounds *sync.Map,
 	config *config.Config,
 	correlatedGroups []CorrelatedGroup,
+	checkPlans []CheckPlan,
 ) *Stream {
 	workers := runtime.NumCPU()
 	batchChan := make(chan [][]any, workers*4)
@@ -124,6 +203,7 @@ func New(
 
 	aliasTables, weightValues := buildAliasTables(config, entity, targetCols)
 	resolvedGroups := buildCorrelatedGroups(config, entity, targetCols, colKeys, correlatedGroups)
+	resolvedCheckPlans, resolvedCheckGroups := buildCheckPlans(targetCols, colKeys, checkPlans)
 
 	st := &Stream{
 		targetCols:       targetCols,
@@ -140,6 +220,8 @@ func New(
 		aliasTables:      aliasTables,
 		weightValues:     weightValues,
 		correlatedGroups: resolvedGroups,
+		checkPlanByCol:   resolvedCheckPlans,
+		checkGroups:      resolvedCheckGroups,
 	}
 
 	go st.startWorkerPool(ctx, batchSize, workers)
@@ -233,6 +315,175 @@ func buildCorrelatedGroups(cfg *config.Config, entity *models.Entity, targetCols
 	return resolved
 }
 
+// buildCheckPlans resolves CHECK-constraint-derived CheckPlans (see
+// resolver.FindCheckPlans) into generation-ready state: standalone
+// bound/discrete-set plans become resolvedCheckPlans directly; plans
+// belonging to a relative group (Group != nil) are coordinated into a
+// resolvedCheckGroup only when every member of the group resolved
+// successfully and the group is simple enough to generate safely (see
+// resolvedCheckGroup's doc comment) — otherwise those columns are left out
+// entirely and fall back to ordinary independent generation.
+func buildCheckPlans(targetCols []models.Column, colKeys []string, plans []CheckPlan) ([]*resolvedCheckPlan, []*resolvedCheckGroup) {
+	resolved := make([]*resolvedCheckPlan, len(targetCols))
+	if len(plans) == 0 {
+		return resolved, nil
+	}
+
+	colIdx := make(map[string]int, len(targetCols))
+	for idx, col := range targetCols {
+		colIdx[col.Name] = idx
+	}
+
+	var standalone []CheckPlan
+	groupMembers := make(map[*checkexpr.RelativeGroup][]CheckPlan)
+	for _, p := range plans {
+		if _, ok := colIdx[p.Column]; !ok {
+			continue
+		}
+		if p.Group != nil {
+			groupMembers[p.Group] = append(groupMembers[p.Group], p)
+			continue
+		}
+		standalone = append(standalone, p)
+	}
+
+	for _, p := range standalone {
+		cIdx := colIdx[p.Column]
+		rp := &resolvedCheckPlan{cIdx: cIdx, colKey: colKeys[cIdx], plan: p.Plan}
+		if p.Plan.Kind == checkexpr.KindDiscreteSet && len(p.Plan.DiscreteSet) > 0 {
+			weights := make([]float64, len(p.Plan.DiscreteSet))
+			for i := range weights {
+				weights[i] = 1 // uniform — a future config could weight these, out of scope now
+			}
+			rp.aliasTable = calc.NewAliasTable(weights)
+		}
+		resolved[cIdx] = rp
+	}
+
+	var groups []*resolvedCheckGroup
+	for group, members := range groupMembers {
+		if len(members) != len(group.Columns) {
+			continue // a member was skipped upstream (override/taint) — too incomplete to coordinate safely
+		}
+
+		var family checkColumnFamily
+		familySet := false
+		safe := true
+		for _, m := range members {
+			if m.Plan.Bound != nil || m.Plan.NullableEscape {
+				safe = false
+				break
+			}
+			f := columnFamily(targetCols[colIdx[m.Column]].Type.BaseType)
+			if f == familyUnsupported {
+				safe = false
+				break
+			}
+			if !familySet {
+				family, familySet = f, true
+			} else if family != f {
+				safe = false
+				break
+			}
+		}
+		if !safe {
+			continue
+		}
+
+		root := group.Columns[0]
+		offsets := computeGroupOffsets(root, group.Edges)
+
+		g := &resolvedCheckGroup{family: family}
+		// root first (members[0]), so generation always knows where to
+		// start without searching — the rest in the group's deterministic
+		// (sorted) order.
+		g.members = append(g.members, resolvedCheckGroupMember{
+			cIdx:   colIdx[root],
+			colKey: colKeys[colIdx[root]],
+			isInt:  isIntFamily(targetCols[colIdx[root]].Type.BaseType),
+			offset: 0,
+		})
+		for _, col := range group.Columns {
+			if col == root {
+				continue
+			}
+			cIdx := colIdx[col]
+			g.members = append(g.members, resolvedCheckGroupMember{
+				cIdx:   cIdx,
+				colKey: colKeys[cIdx],
+				isInt:  isIntFamily(targetCols[cIdx].Type.BaseType),
+				offset: offsets[col],
+			})
+		}
+		groups = append(groups, g)
+	}
+
+	return resolved, groups
+}
+
+func isIntFamily(baseType string) bool {
+	switch strings.ToLower(baseType) {
+	case "int", "int2", "int4", "int8", "serial", "bigserial":
+		return true
+	default:
+		return false
+	}
+}
+
+// computeGroupOffsets assigns every column in a relative group a signed
+// integer offset (in "spacing units") relative to root (offset 0) via a BFS
+// over edges, so e.g. `end_time > start_time` ends up with end_time's
+// offset one unit above start_time's — see docs/algorithms.md. Union-find
+// group membership alone only says which columns must move together, not
+// which direction; these offsets fill that in.
+func computeGroupOffsets(root string, edges []checkexpr.RelEdge) map[string]int {
+	type adjEdge struct {
+		to, op string
+	}
+	adj := make(map[string][]adjEdge, len(edges)*2)
+	for _, e := range edges {
+		adj[e.A] = append(adj[e.A], adjEdge{to: e.B, op: e.Op})
+		adj[e.B] = append(adj[e.B], adjEdge{to: e.A, op: flipRelOp(e.Op)})
+	}
+
+	offsets := map[string]int{root: 0}
+	queue := []string{root}
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		for _, e := range adj[cur] {
+			if _, seen := offsets[e.to]; seen {
+				continue
+			}
+			delta := 0
+			switch e.op {
+			case ">", ">=":
+				delta = -1 // cur > e.to, so e.to ranks lower
+			case "<", "<=":
+				delta = 1 // cur < e.to, so e.to ranks higher
+			}
+			offsets[e.to] = offsets[cur] + delta
+			queue = append(queue, e.to)
+		}
+	}
+	return offsets
+}
+
+func flipRelOp(op string) string {
+	switch op {
+	case ">":
+		return "<"
+	case ">=":
+		return "<="
+	case "<":
+		return ">"
+	case "<=":
+		return ">="
+	default:
+		return op // "="
+	}
+}
+
 // resolveCorrelatedGroups fills in both columns of every correlated group
 // for this row, picking a real (key, correlated) pair directly from the
 // prebuilt index — see docs/algorithms.md for the hash-join build/probe
@@ -268,6 +519,149 @@ func (st *Stream) resolveCorrelatedGroups(row []any, rowIndex int64) map[int]boo
 	}
 
 	return resolved
+}
+
+// checkGroupSpacing is how far apart (in a group's own units) each step of
+// a resolvedCheckGroup's offsets lands — 1 unit for numeric/int columns, 1
+// hour for timestamp-family columns (a visible, realistic separation for
+// e.g. an event's start/end times).
+const checkGroupTimeSpacing = time.Hour
+
+// resolveCheckGroups fills in every column of every resolvedCheckGroup for
+// this row: the root (offset 0) gets the same deterministic value an
+// ordinary un-ruled column of its type would (see generate()'s fallback
+// switch), and every other member is derived as root ± offset (see
+// docs/algorithms.md for how BFS over the clause's original edges produced
+// that offset). Returns the column indices it resolved so the caller can
+// skip them in the normal per-column loop, the same convention
+// resolveCorrelatedGroups uses.
+func (st *Stream) resolveCheckGroups(row []any, rowIndex int64) map[int]bool {
+	if len(st.checkGroups) == 0 {
+		return nil
+	}
+
+	resolved := make(map[int]bool, len(st.checkGroups)*2)
+	for _, g := range st.checkGroups {
+		switch g.family {
+		case familyNumeric:
+			base := float64(rowIndex + 1)
+			for _, m := range g.members {
+				v := base + float64(m.offset)
+				if m.isInt {
+					row[m.cIdx] = int64(v)
+				} else {
+					row[m.cIdx] = v
+				}
+				resolved[m.cIdx] = true
+			}
+
+		case familyTimestamp:
+			base := st.baseTime.Add(time.Duration(rowIndex) * time.Second)
+			for _, m := range g.members {
+				row[m.cIdx] = base.Add(time.Duration(m.offset) * checkGroupTimeSpacing)
+				resolved[m.cIdx] = true
+			}
+		}
+	}
+
+	return resolved
+}
+
+// checkBoundSpan is the width used to pick a value when a Bound only
+// constrains one side (e.g. `quantity >= 0` with no stated upper limit) —
+// a heuristic picked for a plausible-looking range, same spirit as the
+// originating POC's fixed step size (see docs/algorithms.md).
+const checkBoundSpan = 1000.0
+
+// generateFromCheckPlan materializes a value for a standalone (non-group)
+// KindBound or KindDiscreteSet plan — KindRelative plans never reach here,
+// since resolveCheckGroups already filled their columns in before generate
+// was ever called for them (see the skip-set built in startWorkerPool).
+func (st *Stream) generateFromCheckPlan(cIdx int, col models.Column, rowIndex int64, colKey string, rp *resolvedCheckPlan) any {
+	switch rp.plan.Kind {
+	case checkexpr.KindDiscreteSet:
+		if rp.aliasTable == nil {
+			break
+		}
+		ratio := float64(calc.DeterministicRatio(rowIndex, colKey))
+		pick := rp.aliasTable.Sample(ratio)
+		return literalToValue(rp.plan.DiscreteSet[pick], col)
+
+	case checkexpr.KindBound:
+		if rp.plan.Bound == nil {
+			break
+		}
+		return generateBoundValue(rowIndex, colKey, isIntFamily(col.Type.BaseType), rp.plan.Bound)
+	}
+
+	// Defensive only — Analyze never actually produces a KindDiscreteSet
+	// with zero values or a KindBound with a nil Bound, so this is
+	// unreachable in practice. NULL here keeps the failure visible as a
+	// constraint violation at INSERT time, since the analysis never vouched
+	// for any particular value in this branch.
+	return nil
+}
+
+// generateBoundValue picks a deterministic value within b, nudging an
+// exclusive edge in by one (integers) or a small epsilon (everything else),
+// and falling back to checkBoundSpan on whichever side has no stated limit.
+func generateBoundValue(rowIndex int64, colKey string, isInt bool, b *checkexpr.Bound) any {
+	const epsilon = 0.01
+
+	lo, hi := b.Lower, b.Upper
+	if !b.HasLower {
+		lo = hi - checkBoundSpan
+	}
+	if !b.HasUpper {
+		hi = lo + checkBoundSpan
+	}
+	if b.HasLower && !b.LowerInclusive {
+		if isInt {
+			lo++
+		} else {
+			lo += epsilon
+		}
+	}
+	if b.HasUpper && !b.UpperInclusive {
+		if isInt {
+			hi--
+		} else {
+			hi -= epsilon
+		}
+	}
+	if hi < lo {
+		hi = lo
+	}
+
+	if isInt {
+		return calc.HashCounter(rowIndex, int64(lo), int64(hi))
+	}
+	ratio := float64(calc.DeterministicRatio(rowIndex, colKey))
+	return lo + ratio*(hi-lo)
+}
+
+// literalToValue converts a *checkexpr.NumberLit/StringLit/BoolLit (the
+// only Expr kinds Analyze ever puts in a DiscreteSet) into the Go value
+// col's driver expects, deciding the numeric type from col's real Postgres
+// type — the authoritative source for int vs numeric — alone.
+func literalToValue(lit checkexpr.Expr, col models.Column) any {
+	switch v := lit.(type) {
+	case *checkexpr.StringLit:
+		return v.Value
+	case *checkexpr.BoolLit:
+		return v.Value
+	case *checkexpr.NumberLit:
+		f, err := strconv.ParseFloat(v.Text, 64)
+		if err != nil {
+			return v.Text
+		}
+		if isIntFamily(col.Type.BaseType) {
+			return int64(f)
+		}
+		return f
+	default:
+		return nil
+	}
 }
 
 // rollsNull reports whether colKey's configured NullPercentage rolls NULL
@@ -324,6 +718,16 @@ func (st *Stream) startWorkerPool(ctx context.Context, batchSize int, workers in
 					rowIndex := startRow + i + 1
 					row := make([]any, len(st.targetCols))
 					resolved := st.resolveCorrelatedGroups(row, rowIndex)
+					checkResolved := st.resolveCheckGroups(row, rowIndex)
+					if len(checkResolved) > 0 {
+						if resolved == nil {
+							resolved = checkResolved
+						} else {
+							for cIdx := range checkResolved {
+								resolved[cIdx] = true
+							}
+						}
+					}
 					for cIdx, col := range st.targetCols {
 						if resolved[cIdx] {
 							continue
@@ -468,6 +872,10 @@ func (st *Stream) generate(cIdx int, col models.Column, rowIndex int64) any {
 			}
 			return seqIdx
 		}
+	}
+
+	if plan := st.checkPlanByCol[cIdx]; plan != nil {
+		return st.generateFromCheckPlan(cIdx, col, rowIndex, uniqueCounterKey, plan)
 	}
 
 	// Fallback to base type defaults

@@ -210,6 +210,9 @@ CREATE TABLE shipments (
     address_id INT NOT NULL,
     tracking_number VARCHAR(100) NOT NULL UNIQUE,
     dispatched_at TIMESTAMP WITH TIME ZONE,
+    pickup_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    estimated_delivery_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT chk_shipment_delivery_window CHECK (estimated_delivery_at > pickup_at),
     CONSTRAINT fk_shipment_order FOREIGN KEY (order_id) REFERENCES orders (order_id) ON DELETE CASCADE,
     CONSTRAINT fk_shipment_carrier FOREIGN KEY (carrier_id) REFERENCES shipping_carriers (carrier_id) ON DELETE RESTRICT,
     CONSTRAINT fk_shipment_address FOREIGN KEY (address_id) REFERENCES user_addresses (address_id) ON DELETE RESTRICT

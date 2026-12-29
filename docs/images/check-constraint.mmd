@@ -1,0 +1,20 @@
+flowchart LR
+    subgraph Setup["once per table, O(clause length)"]
+        C["CHECK clause text
+        e.g. (end_time > start_time)"] --> P["parse (pkg/checkexpr)
+        recursive-descent, no cgo"]
+        P --> A["analyze
+        union-find co-step groups +
+        per-column interval bounds"]
+        A --> G["BFS over column-vs-column edges
+        assigns each group member a
+        signed offset from the root"]
+    end
+
+    subgraph PerRow["every row, O(1)"]
+        R["root column
+        generated normally"] --> D["other members =
+        root ± offset"]
+    end
+
+    G -.-> R

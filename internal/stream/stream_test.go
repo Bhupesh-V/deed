@@ -27,7 +27,7 @@ func newTestStream(t *testing.T, entity *models.Entity, entities map[string]*mod
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 
-	return New(ctx, 0, 500, entity.Columns, entity, entities, &sync.Map{}, cfg, nil)
+	return New(ctx, 0, 500, entity.Columns, entity, entities, &sync.Map{}, cfg, nil, nil)
 }
 
 func cfgWithColumnRule(table, column string, rule config.ColumnRule) *config.Config {
@@ -430,7 +430,7 @@ func TestRowGeneration_CorrelatedGroups(t *testing.T) {
 
 	const totalRows = 200
 	st := New(ctx, totalRows, 50, shipments.Columns, shipments,
-		map[string]*models.Entity{"shipments": shipments}, &sync.Map{}, config.New(), groups)
+		map[string]*models.Entity{"shipments": shipments}, &sync.Map{}, config.New(), groups, nil)
 
 	seenRoutes := map[int64]bool{}
 	rows := 0
