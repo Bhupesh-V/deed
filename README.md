@@ -6,7 +6,6 @@
 
 [![License: AGPL v3](https://img.shields.io/github/license/Bhupesh-V/deed)](LICENSE)
 [![Go version](https://img.shields.io/github/go-mod/go-version/Bhupesh-V/deed)](go.mod)
-[![Go Report Card](https://goreportcard.com/badge/github.com/Bhupesh-V/deed)](https://goreportcard.com/report/github.com/Bhupesh-V/deed)
 
 [Key Features](#why) • [How deed Compares](#how-deed-compares) • [Ideal Workflow](#ideal-workflow) • [Configuration](#deed-config) • [Performance](#performance) • [Engineering](#engineering)
 
@@ -21,7 +20,7 @@ https://github.com/user-attachments/assets/2868301c-572b-4b92-82a9-5de7853e0002
 
 ## Why?
 
-* **Zero Prod Data Access:** `deed` reads your schema and generates data that never existed in a real customer record. It's synthetic from the first byte, so there's nothing to leak, review, or get compliance sign-off for.
+* **Zero Prod Data Access:** You don't have access to production databases due to strict compliance, privacy, or security regulations.
 * **Optimizing at Scale:** Your app is growing and your database is pulling heavy weight. You need realistic volume to continuously benchmark and refine your **SQL queries** and **indexes**.
 * **Realistic Load Testing:** You need a quick, painless way to generate massive datasets locally without spending days writing custom seed scripts.
 
@@ -79,7 +78,13 @@ PostgreSQL today, with the `Database` interface (`database/database.go`) kept en
 
 ### Deed Config
 
-To customize how mock data is generated, create a `deed.json` file in your project directory:
+To customize how mock data is generated, create a `deed.json` file in your project directory. The fastest way to start one is to generate it directly from a live schema:
+
+```bash
+deed config init --dsn "postgres://postgres:my_secure_password@127.0.0.1:5433/postgres" --output deed.json
+```
+
+This connects to your database and writes a starter config with sensible defaults already filled in per column — 10% `nullPercentage` for every nullable column, a 50/50 `true`/`false` split for booleans, an empty `{}` `spec` for `json`/`jsonb` columns, and `schema_migrations` auto-added to `ignore`. From there, edit it by hand to add `pattern`/`weights` rules or adjust row counts:
 
 ```jsonc
 {
@@ -93,11 +98,16 @@ To customize how mock data is generated, create a `deed.json` file in your proje
       "count": 200,
       "columns": {
         "username": {
-          // Define business logic requirements using RE2-compatible regex
+          // Business-logic shape using Go's RE2 regex dialect (no
+          // backreferences or lookaround — see docs/config-reference.md)
           "pattern": "^[a-zA-Z0-9_-]{3,30}$"
         },
         "password_hash": {
           "pattern": "^\\$2[ayb]\\$[0-9]{2}\\$[A-Za-z0-9./]{53}$"
+        },
+        "last_login_at": {
+          // 15% of rows get NULL for this column; applies to any column type
+          "nullPercentage": 15
         }
       }
     },
@@ -116,12 +126,28 @@ To customize how mock data is generated, create a `deed.json` file in your proje
             "PENDING": 10,
             "CANCELLED": 10
           }
+        },
+        "is_gift": {
+          // Boolean columns only: set one of truePercentage/falsePercentage,
+          // the other is inferred as the remainder (see docs/config-reference.md
+          // for exactly how this combines with nullPercentage)
+          "truePercentage": 30
+        }
+      }
+    },
+    "product_variants": {
+      "columns": {
+        "attribute_json": {
+          // Raw JSON used verbatim for every row of a json/jsonb column
+          "spec": { "color": "generated", "size": "generated" }
         }
       }
     }
   }
 }
 ```
+
+Every column rule field is optional, and `deed` falls back to a sensible type-based default for anything you don't configure — `pattern`/`weights` are the only two that are mutually exclusive on the same column. Full field-by-field reference, the exact precedence order when several rules could apply to one column, and every default `config init` fills in: [docs/config-reference.md](docs/config-reference.md).
 
 > [!TIP]
 > Commit your primary `deed.json` to Git so your team shares base generator rules. When working locally, copy it over, adjust row counts/patterns as needed, and feed your local config to `deed`.
