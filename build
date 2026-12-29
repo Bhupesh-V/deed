@@ -30,8 +30,13 @@ for PLATFORM in "${PLATFORMS[@]}"; do
   IFS="/" read -r GOOS GOARCH <<<"$PLATFORM"
   BIN_NAME="$APP_NAME"
 
-  # Include the version string in the archive filename
-  ARCHIVE_NAME="${APP_NAME}-${VERSION}-${GOOS}-${GOARCH}"
+  # Deliberately NOT versioned: install.sh fetches
+  # github.com/<repo>/releases/latest/download/<name> directly, which only
+  # works if the asset name is identical across releases — avoids an
+  # api.github.com call (and its 60-req/hour unauthenticated rate limit,
+  # a real problem for an installer run from CI) just to learn the tag.
+  # The binary's own `--version` still reports the real version via ldflags.
+  ARCHIVE_NAME="${APP_NAME}-${GOOS}-${GOARCH}"
 
   if [ "$GOOS" = "windows" ]; then
     BIN_NAME="${APP_NAME}.exe"
@@ -51,15 +56,6 @@ for PLATFORM in "${PLATFORMS[@]}"; do
     -trimpath \
     -o "$BIN_NAME"
 
-  # Generate checksum for the binary before packaging
-  if command -v sha256sum >/dev/null 2>&1; then
-    echo "$(sha256sum "$BIN_NAME" | cut -d' ' -f1)  ${ARCHIVE_NAME}/${BIN_NAME}" >>"$CHECKSUM_FILE"
-  elif command -v shasum >/dev/null 2>&1; then
-    echo "$(shasum -a 256 "$BIN_NAME" | cut -d' ' -f1)  ${ARCHIVE_NAME}/${BIN_NAME}" >>"$CHECKSUM_FILE"
-  else
-    echo "Warning: No SHA256 utility found, skipping checksum generation"
-  fi
-
   # Package binary
   mkdir -p tmp_build
   mv "$BIN_NAME" tmp_build/
@@ -72,13 +68,27 @@ for PLATFORM in "${PLATFORMS[@]}"; do
   done
 
   if [[ "$ARCHIVE_FILE" == *.zip ]]; then
-    (cd tmp_build && zip -r "../$ARCHIVE_FILE" * >/dev/null)
+    (cd tmp_build >/dev/null && zip -r "../$ARCHIVE_FILE" * >/dev/null)
   else
-    (cd tmp_build && tar -czf "../$ARCHIVE_FILE" *)
+    (cd tmp_build >/dev/null && tar -czf "../$ARCHIVE_FILE" *)
   fi
 
   # Cleanup temp
   rm -rf tmp_build
+
+  # Checksum the actual distributed archive (not the pre-packaging binary) —
+  # this is what install.sh verifies against after downloading it.
+  ARCHIVE_BASENAME="$(basename "$ARCHIVE_FILE")"
+  # `cd` redirected to /dev/null: a CDPATH set in the environment makes some
+  # shells print the resolved directory on `cd`, which would otherwise leak
+  # stray lines into $CHECKSUM_FILE.
+  if command -v sha256sum >/dev/null 2>&1; then
+    (cd "$OUTPUT_DIR" >/dev/null && echo "$(sha256sum "$ARCHIVE_BASENAME" | cut -d' ' -f1)  ${ARCHIVE_BASENAME}") >>"$CHECKSUM_FILE"
+  elif command -v shasum >/dev/null 2>&1; then
+    (cd "$OUTPUT_DIR" >/dev/null && echo "$(shasum -a 256 "$ARCHIVE_BASENAME" | cut -d' ' -f1)  ${ARCHIVE_BASENAME}") >>"$CHECKSUM_FILE"
+  else
+    echo "Warning: No SHA256 utility found, skipping checksum generation"
+  fi
 done
 
 echo "✅ All binaries built and packaged in ./$OUTPUT_DIR"

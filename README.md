@@ -47,9 +47,14 @@ https://github.com/user-attachments/assets/2868301c-572b-4b92-82a9-5de7853e0002
 
 ## 📦 Installation
 
+macOS/Linux, one line (detects your OS/arch, verifies the download's
+checksum, installs to `/usr/local/bin`):
+
 ```bash
-# TODO: Not ready for a stable release
+curl -fsSL https://raw.githubusercontent.com/Bhupesh-V/deed/main/install | sh
 ```
+
+Or grab a binary directly from the [releases page](https://github.com/Bhupesh-V/deed/releases).
 
 ## 🗄️ Database Coverage
 

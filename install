@@ -1,0 +1,98 @@
+#!/bin/sh
+# Installs the latest (or a pinned) deed release for macOS/Linux.
+#
+#   curl -fsSL https://raw.githubusercontent.com/Bhupesh-V/deed/main/install | sh
+#
+# Env vars:
+#   DEED_VERSION   install this tag instead of the latest release (e.g. v0.2.0)
+#   INSTALL_DIR    where to put the binary (default: /usr/local/bin)
+#
+# Deliberately POSIX sh, not bash — this needs to run correctly under
+# whatever `sh` a `curl | sh` pipeline invokes, which isn't always bash.
+
+set -eu
+
+REPO="Bhupesh-V/deed"
+APP_NAME="deed"
+INSTALL_DIR="${INSTALL_DIR:-/usr/local/bin}"
+
+fail() {
+  echo "error: $1" >&2
+  exit 1
+}
+
+need() {
+  command -v "$1" >/dev/null 2>&1 || fail "'$1' is required but not found on PATH"
+}
+
+need curl
+need tar
+
+OS="$(uname -s)"
+case "$OS" in
+  Darwin) OS="darwin" ;;
+  Linux) OS="linux" ;;
+  *) fail "unsupported OS '$OS' — download a release manually from https://github.com/${REPO}/releases" ;;
+esac
+
+ARCH="$(uname -m)"
+case "$ARCH" in
+  x86_64 | amd64) ARCH="amd64" ;;
+  arm64 | aarch64) ARCH="arm64" ;;
+  *) fail "unsupported architecture '$ARCH' — download a release manually from https://github.com/${REPO}/releases" ;;
+esac
+
+ASSET="${APP_NAME}-${OS}-${ARCH}.tar.gz"
+
+if [ -n "${DEED_VERSION:-}" ]; then
+  BASE_URL="https://github.com/${REPO}/releases/download/${DEED_VERSION}"
+  echo "Installing ${APP_NAME} ${DEED_VERSION} for ${OS}/${ARCH}..."
+else
+  # GitHub's stable "latest" redirect — avoids an api.github.com call (and
+  # its 60-req/hour unauthenticated rate limit) just to learn the tag.
+  BASE_URL="https://github.com/${REPO}/releases/latest/download"
+  echo "Installing latest ${APP_NAME} for ${OS}/${ARCH}..."
+fi
+
+TMPDIR="$(mktemp -d)"
+trap 'rm -rf "$TMPDIR"' EXIT INT TERM
+
+ARCHIVE_PATH="${TMPDIR}/${ASSET}"
+CHECKSUMS_PATH="${TMPDIR}/checksums.txt"
+
+if ! curl -fsSL -o "$ARCHIVE_PATH" "${BASE_URL}/${ASSET}"; then
+  fail "download failed for ${BASE_URL}/${ASSET} — does that release exist? see https://github.com/${REPO}/releases"
+fi
+
+if ! curl -fsSL -o "$CHECKSUMS_PATH" "${BASE_URL}/checksums.txt"; then
+  fail "could not download checksums.txt from ${BASE_URL} — refusing to install an unverified binary"
+fi
+
+EXPECTED_LINE="$(grep " ${ASSET}\$" "$CHECKSUMS_PATH" || true)"
+[ -n "$EXPECTED_LINE" ] || fail "no checksum entry for ${ASSET} in checksums.txt"
+
+if command -v sha256sum >/dev/null 2>&1; then
+  ACTUAL="$(sha256sum "$ARCHIVE_PATH" | cut -d' ' -f1)"
+elif command -v shasum >/dev/null 2>&1; then
+  ACTUAL="$(shasum -a 256 "$ARCHIVE_PATH" | cut -d' ' -f1)"
+else
+  fail "neither sha256sum nor shasum found — can't verify the download"
+fi
+
+EXPECTED="$(echo "$EXPECTED_LINE" | cut -d' ' -f1)"
+if [ "$ACTUAL" != "$EXPECTED" ]; then
+  fail "checksum mismatch for ${ASSET} (expected ${EXPECTED}, got ${ACTUAL}) — not installing"
+fi
+
+tar -xzf "$ARCHIVE_PATH" -C "$TMPDIR" "$APP_NAME"
+
+if [ -w "$INSTALL_DIR" ]; then
+  mv "${TMPDIR}/${APP_NAME}" "${INSTALL_DIR}/${APP_NAME}"
+else
+  echo "Need elevated permissions to write to ${INSTALL_DIR}:"
+  sudo mv "${TMPDIR}/${APP_NAME}" "${INSTALL_DIR}/${APP_NAME}"
+fi
+chmod +x "${INSTALL_DIR}/${APP_NAME}"
+
+echo "✅ Installed to ${INSTALL_DIR}/${APP_NAME}"
+"${INSTALL_DIR}/${APP_NAME}" --version 2>/dev/null || true
