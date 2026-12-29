@@ -34,14 +34,24 @@ https://github.com/user-attachments/assets/2868301c-572b-4b92-82a9-5de7853e0002
 
 ## How deed Compares
 
-| | Hand-rolled scripts / Faker | Anonymized prod dump | SaaS synthetic-data generators | `deed` |
+| | Hand-rolled scripts / Faker | Anonymized prod dump | Commercial data-gen tools | `deed` |
 | :--- | :---: | :---: | :---: | :---: |
-| Real data ever leaves your infra | — | Sometimes (export/dump) | Usually (schema + samples uploaded) | Never |
-| Foreign-key & relationship aware | Manual, per-script | Yes (it's real data) | Varies | Automatic, from your schema |
-| Weighted / realistic value distributions | Manual | Yes (it's real data) | Varies | Built-in |
-| Verified to scale (rows) | Depends on the script | Limited to what prod already has | Varies, often gated by pricing tier | 67M+ (see [Performance](#performance)) |
-| Keeps up as schema changes | You maintain it by hand | N/A | Vendor-side | Schema-driven, detected automatically |
-| Setup | Custom code, every project | Compliance review, every time | Account + API integration | Single CLI + a config file |
+| Real data ever leaves your infra | — | Sometimes (export/dump) | Depends on the tool — some stay local, others are cloud-only unless you pay for enterprise-tier self-hosting | Never |
+| Foreign-key & relationship aware | Manual, per-script | Yes (it's real data) | Depends on the tool — some auto-detect from a real schema, others need every relationship wired by hand | Automatic, from your schema |
+| Scales with rows requested | Depends on the script | Limited to what prod already has | Varies widely by vendor and pricing tier | Θ(N) — 4x rows costs ~3.8x time (see [Performance](#performance)) |
+| Setup | Custom code, every project | Compliance review, every time | Ranges from self-serve signup to sales-contact-only, depending on the product | Single CLI + a config file |
+
+Commercial tools split into two groups: the ones that keep data on your own infrastructure need every relationship wired up by hand, and the ones that auto-detect foreign keys from a real schema only do that as a hosted service, unless you pay for enterprise self-hosting.
+
+<!--
+Named comparison, sourced — uncomment when ready to name specific tools publicly.
+
+| Tool | Data stays on your infra | Foreign keys read automatically from a real schema | Setup |
+| :--- | :---: | :---: | :--- |
+| [Mockaroo](https://www.mockaroo.com) | Yes — fields are defined by hand in their UI; no live database ever connects | No — relationships are wired manually via `from_dataset()` | Self-serve at every tier, including a self-hosted Docker image at the $7,500/yr Enterprise tier. Free tier caps at 1,000 rows/file ([pricing](https://www.mockaroo.com/pricing)) |
+| [Tonic.ai](https://www.tonic.ai) Structural | No, unless you're on the Enterprise tier (self-hosting is Enterprise-only) — Standard/Professional run on Tonic's cloud | Yes — reads real foreign keys from your schema, and can detect relationships only enforced in application code | Sales contact required; no public self-serve pricing for this product ([pricing](https://www.tonic.ai/pricing)) |
+| [ShadowTraffic](https://shadowtraffic.io) | Yes — ships as a container you run in your own infrastructure by design | No — relationships are defined by hand in a JSON config | Self-serve (free trial, then $399/yr Developer tier); Enterprise is custom-priced ([docs](https://docs.shadowtraffic.io/overview/)) |
+-->
 
 
 ## 📦 Installation
@@ -172,6 +182,8 @@ Ingestion throughput is impacted by four core variables:
 2. **Column complexity** (mix of standard scalars vs. regex/custom types).
 3. **Total column count** per table.
 4. **Database host system specifications**.
+
+The scaling behind these numbers is explained, derived, and checked against real measured data in [docs/time-complexity-audit.md](docs/time-complexity-audit.md).
 
 ### Summary from test runs
 

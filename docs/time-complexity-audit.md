@@ -1,6 +1,6 @@
-# `deed` — Time Complexity Audit
+# `deed` — Time Complexity
 
-_Audited: 2026-12-25. All four "Optimize" findings fixed: 2026-12-26._
+_First audited 2026-12-25; the hot spots found then were fixed by 2026-12-26; the CHECK-constraint generation entry below was added 2026-12-29._
 
 ## Overall
 
@@ -52,22 +52,35 @@ Log-log slope of wall time vs. total rows (1.0 = $\Theta(N)$):
 
 - 2k–32k rows: slope 0.56–0.66 — fixed process/connection startup cost dominates at this size
 - 256k–1M rows: slope **0.96** — matches $\Theta(N)$
-- 4M–8M rows: slope climbs to 1.18–1.57 — Postgres' own per-row index maintenance ($O(\log n)$ per B-tree, several `UNIQUE` indexes per table) starts to show, not a change in `deed`'s own generation cost
+- 4M–8M rows: slope climbs to 1.18–1.57 — Postgres' own per-row index maintenance ($O(\log n)$ per B-tree, several `UNIQUE` indexes per table) starts to show; `deed`'s own generation cost stays the same
 
 ## Per-method detail
 
-| File:Method | Current | Action / Why |
-|---|---|---|
-| `calc.go`: `Mod128`, `Permute`, `HashCounter`, `TotalCombinations`, `GetNumericDatasetSize` | O(1) | **Leave as is.** Pure 128-bit arithmetic via `math/bits`, no loops over input size. Already optimal. |
-| `calc.go`: `DeterministicRatio` | O(k), k=`len(colKey)` | **Leave as is.** `colKey` is a short fixed string (`"table:col"`) → O(1) in practice. |
-| `uuid.go`: `scramble`/`unscramble`/`SeqIdToUUID` | O(1) | **Leave as is.** Fixed 3-round Feistel network. NIST FF1/FF3-1 is the only "research" alternative, but it trades speed for crypto rigor you don't need here — same O(1), bigger constant. |
-| `fake.go`: `Regex`/`UniqueRegex` | Was O(N · parse(pattern)) across a column, worse with nested repeats. Now O(parse(pattern)) once + O(1) map lookup per row. | **Fixed.** Added a `patternCache` on `*Fake` keyed by pattern string, storing the parsed AST plus a `map[*syntax.Regexp]int64` capacity memo built once per pattern. `regexCapacity`/`decodeRegex`/`decodeConcat`/`decodeRepeat` now take that memo instead of recomputing — fixes the nested-repeat multiplicative blowup too, not just the per-row re-parse. Verified: 200k `UniqueRegex` calls on the same pattern averaged 368ns/call; clean under `-race` and 10s of fuzzing. |
-| `fake.go`: `generateLetterN` | O(n), n = col length | **Leave as is.** n is small and bounded (≤6 effective digits). |
-| `resolve.go`: `GetDependencyTreeUI` | Was up to O(2^d) on diamond-shaped schemas. Now O(V+E): each table resolved once. | **Fixed.** Added a `treeCache` keyed by table name; a cache hit returns immediately instead of re-walking. Caught a second instance of the same bug during verification: reattaching the cached subtree as a child node made `lipgloss/tree` re-render it in full on every reference, moving the O(2^d) blowup from data computation to display — fixed by returning a lightweight `"(see above)"` placeholder on cache hits instead of the real subtree, since `Dependencies[table]` is already complete regardless of which tree object is returned. Verified: a synthetic 30-layer double-diamond schema (would need ~2^30 calls unmemoized) resolves and renders in under a second. |
-| `feed.go`: `GetRowCount` | Was O(T·C·d) total (redundant across callers). Now O(T·C) total. | **Fixed.** Added a `rowCountCache sync.Map` on `Feeder` (a plain map would race — `GetRowCount` runs concurrently, one goroutine per table). Verified memoization directly: mutating the config after the first call and confirming the second call still returns the originally cached value. |
-| `stream.go`: `startWorkerPool` | O(N), O(N/P) wall-clock | **Leave as is.** Static partition, embarrassingly parallel, rows independent. Can't beat O(N) — you must emit N rows. Optimal already. |
-| `postgres.go`: `Ingest` (COPY) | O(N) | **Leave as is.** Native binary `COPY` protocol — fastest known bulk-load path, strictly better than batched `INSERT`. |
-| `postgres.go`: `GetBounds` | Was O(N) full table scan (`COUNT(*)`). Now O(1), no query at all. | **Fixed.** Removed `GetBounds` from the `Database` interface and the postgres adapter entirely — `internal/deed.Start` now derives FK bounds directly from `Ingest`'s already-returned `totalInserted` (valid since bounds assume a freshly-seeded, 1-based contiguous PK range, which is the only case `deed` ever handles). Verified live against Postgres: seeded 200 child rows against a 30-row parent, FK range landed exactly at `[1,30]`, zero invalid references. |
-| `pkg/checkexpr`: `Parse`/`Analyze`; `stream.go`: `resolveCheckGroups`/`generateFromCheckPlan` | O(clause length) to parse + analyze, once per table; O(1) per row to generate | **New, already O(1)-per-row.** `Parse` is a single-pass recursive-descent parse of the `CHECK` clause text; `Analyze` is one tree walk building per-column interval bounds plus union-find co-step groups (path-compressed, near-constant per operation at the tiny sizes a clause actually has) and, for column-vs-column relations, a BFS over the clause's own tiny edge set. All of this runs once per table in `feeder.Prepare`, ahead of row generation — each row then just reads the precomputed plan directly. See `docs/algorithms.md` §9. Verified: `pkg/checkexpr` has its own unit tests plus a native fuzz target (`FuzzParse`) confirming no panics; `internal/stream`'s check-plan tests generate 300–500 rows per CHECK shape (bounds, discrete sets, 2- and 3-column relative chains) and assert every row satisfies the original clause. |
+### Already O(1) — no changes needed
 
-All four audit findings plus the CHECK-constraint addition verified with `go test ./... -race` passing and no regressions in existing tests, plus the live/synthetic checks noted per row above.
+- **`calc.go`'s `Mod128`, `Permute`, `HashCounter`, `TotalCombinations`, `GetNumericDatasetSize`** — pure 128-bit arithmetic via `math/bits`, no loops over input size.
+- **`calc.go`'s `DeterministicRatio`** — $O(k)$ where $k$ = `len(colKey)`, a short fixed string like `"table:col"`, so $O(1)$ in practice.
+- **`uuid.go`'s Feistel cipher** (`scramble`/`unscramble`/`SeqIdToUUID`) — a fixed 3-round network, $O(1)$. NIST FF1/FF3-1 would be the "proper" cryptographic alternative, but it trades speed for rigor this doesn't need — same $O(1)$, a bigger constant.
+- **`fake.go`'s `generateLetterN`** — $O(n)$, $n$ = column length, but $n$ is small and bounded (≤6 effective digits).
+- **`stream.go`'s `startWorkerPool`** — $O(N)$ total, $O(N/P)$ wall-clock. Static partition, embarrassingly parallel, rows independent — can't beat this, since emitting $N$ rows takes at least $O(N)$.
+- **`postgres.go`'s `Ingest`** — $O(N)$ via the native binary `COPY` protocol, the fastest known bulk-load path.
+
+### What got fixed
+
+**Regex/pattern generation (`fake.go`).** Was $O(N \cdot \text{parse(pattern)})$ across a column — every row re-parsed the pattern, and nested repeats made the capacity computation blow up multiplicatively. Now $O(\text{parse(pattern)})$ once, plus $O(1)$ per row: a `patternCache` on `*Fake` stores the parsed AST and a capacity memo (`map[*syntax.Regexp]int64`) built once per pattern — `regexCapacity`/`decodeRegex`/`decodeConcat`/`decodeRepeat` all read directly from that memo. Checked: 200k `UniqueRegex` calls on the same pattern averaged 368ns/call, clean under `-race` and 10 seconds of fuzzing.
+
+**Dependency tree walk (`resolve.go`).** Was up to $O(2^d)$ on diamond-shaped schemas — the same blowup shape as naive, unmemoized recursive Fibonacci. Now $O(V+E)$: a `treeCache` keyed by table name returns immediately on a repeat visit, short-circuiting what would otherwise be a full re-walk of the shared ancestor's subtree. A second instance of the same bug turned up during verification — reattaching the cached subtree as a child node made `lipgloss/tree` re-render it in full every time it was referenced, moving the blowup from computing the data to rendering it. Fixed by returning a lightweight `"(see above)"` placeholder on cache hits, leaving the real subtree unattached. Checked: a synthetic 30-layer double-diamond schema (would need ~$2^{30}$ calls unmemoized) resolves and renders in under a second.
+
+**Row count lookups (`feed.go`).** Was $O(T\cdot C\cdot d)$ total, redundant across every caller. Now $O(T\cdot C)$: a `rowCountCache sync.Map` on `Feeder`, needed since `GetRowCount` runs concurrently, one goroutine per table. Checked directly: mutated the config after the first call and confirmed the second call still returned the originally cached value.
+
+**FK bounds (`postgres.go`).** Was $O(N)$, a full `COUNT(*)` table scan. Now $O(1)$, no query at all — `GetBounds` was removed from the `Database` interface entirely, since `internal/deed.Start` can derive FK bounds directly from `Ingest`'s own returned row count (bounds always assume a freshly-seeded, 1-based contiguous PK range, the only case `deed` ever handles). Checked live against Postgres: seeded 200 child rows against a 30-row parent, FK range landed exactly at $[1,30]$, zero invalid references.
+
+### What's new: CHECK-constraint generation (`pkg/checkexpr`, `stream.go`)
+
+$O(\text{clause length})$ to parse and analyze, once per table; $O(1)$ per row to generate. `Parse` is a single-pass recursive-descent parse of the `CHECK` clause text; `Analyze` is one tree walk building per-column interval bounds plus union-find co-step groups (path-compressed, near-constant per operation at the tiny sizes a real clause has), with a BFS over the clause's own tiny edge set for column-vs-column relations. All of this runs once per table in `feeder.Prepare`, ahead of row generation — each row then just reads the precomputed plan directly. See `docs/algorithms.md` §9 for the full algorithm.
+
+Checked: `pkg/checkexpr` has its own unit tests plus a native fuzz target (`FuzzParse`) confirming no panics; `internal/stream`'s check-plan tests generate 300–500 rows per CHECK shape (bounds, discrete sets, 2- and 3-column relative chains) and assert every row satisfies the original clause.
+
+---
+
+All of the above verified with `go test ./... -race` passing and no regressions in existing tests, plus the live/synthetic checks noted per entry.
