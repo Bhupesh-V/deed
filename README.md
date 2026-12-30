@@ -25,7 +25,7 @@ https://github.com/user-attachments/assets/0561f295-efcf-465a-8884-c131c934ed08
 * **Realistic Load Testing:** You need a quick, painless way to generate massive datasets locally without spending hours writing custom seed scripts.
 
 > [!IMPORTANT]
-> `deed` only ever talks to the database connection you give it. No telemetry. No account. No API key. Your schema and generated data stay on your own infrastructure.
+> `deed` only talks to the database you give it. No telemetry. No account, nothing. Your schema and generated data stay on your own infra.
 
 ## Why not?
 
@@ -36,14 +36,10 @@ https://github.com/user-attachments/assets/0561f295-efcf-465a-8884-c131c934ed08
 
 | | Hand-rolled scripts / Faker | Anonymized prod dump | Commercial data-gen tools | `deed` |
 | :--- | :---: | :---: | :---: | :---: |
-| Real data leaves your infra | — | Sometimes (export/dump) | Depends on the tool — some stay local, others are cloud-only unless you pay for enterprise-tier self-hosting | Never |
-| Foreign-key & relationship aware | Manual, per-script | Yes (it's real data) | Depends on the tool — some auto-detect from a real schema, others need every relationship wired by hand | Automatic, from your schema |
+| Real data leaves your infra | — | Sometimes (export/dump) | Some stay local, others are cloud-only unless you pay for enterprise-tier self-hosting | Never |
+| Foreign-key & relationship aware | Manual, per-script | Yes (it's real data) | Some auto-detect from a real schema, others need every relationship wired by hand | Automatic, from your schema |
 | Scales with rows requested | Depends on the script | Limited to what prod already has | Varies widely by vendor and pricing tier | Θ(N) <br> 4x rows costs ~3.8x time (see [Performance](#performance)) |
 | Setup | Custom code, every project | Compliance review, every time | Ranges from self-serve signup to sales-contact-only | Single CLI + a config file |
-
-Commercial tools split into two groups:
-- the ones that keep data on your own infrastructure need every relationship wired up by hand, and 
-- the ones that auto-detect foreign keys from a real schema only do that as a hosted service, unless you pay for enterprise self-hosting.
 
 <!--
 Named comparison, sourced — uncomment when ready to name specific tools publicly.
@@ -277,6 +273,6 @@ Seeding Data (1 tables)
 
 Every generation path in `deed` — deterministic UUIDs, collision-free unique values, weighted distributions, FK-correlated columns — is built on a named algorithm, analyzed for its actual time complexity, and checked against real measured data:
 
-* [**Algorithms**](docs/algorithms.md) — every non-trivial algorithm `deed` uses, explained from first principles, with worked examples and citations (Feistel ciphers, combinatorial unranking, hash joins, Vose's alias method, and more).
+* [**Algorithms**](docs/algorithms.md) — every non-trivial algorithm used, explained from first principles, with worked examples and citations (Feistel ciphers, combinatorial unranking, hash joins, Vose's alias method, and more).
 * [**Design**](docs/design.md) — the high/low-level design: components, data flow, and the sequence of what happens on `deed seed`.
-* [**Time Complexity Audit**](docs/time-complexity-audit.md) — a method-by-method complexity audit of the codebase, the overall $\Theta(N\cdot C)$ bound derived from it, and real measured data checked against that bound.
+
